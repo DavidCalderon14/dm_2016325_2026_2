@@ -1,9 +1,0 @@
-grupo,codigos_cid,internaciones,cumple_10000
-neumonia,J12-J18,1408595,True
-avc,I60-I64,528353,True
-insuficiencia_cardiaca,I50,419557,True
-infarto,I21-I22,380762,True
-diabetes,E10-E14,292823,True
-fractura_femur,S72,285240,True
-apendicitis,K35-K37,250075,True
-personalizado,F10-F19,233348,True
