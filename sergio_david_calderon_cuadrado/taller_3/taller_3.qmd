@@ -1,0 +1,18 @@
+---
+title: "Informe de precios"
+author: "David"
+format: html
+editor: visual
+---
+
+```{python}
+import pandas as pd
+df = pd.DataFrame({"x": [1,2,3]})
+print(df)
+```
+
+
+```{r}
+library(reticulate)
+py$df
+```
