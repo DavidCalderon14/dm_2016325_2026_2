@@ -16,3 +16,48 @@ print(df)
 library(reticulate)
 py$df
 ```
+
+```{r}
+# **la variable objetivo es `VAL_TOT`**, dado que el pago del SUS lo fija sobre todo el procedimiento (`PROC_REA`, tabla SIGTAP) y la estancia. El estado clínico probablemente actúa a través de ellos. variables como `PROC_REA` y `DIAS_PERM` se debe saber si se conocen en el momento de la predicción para evitar fuga de información.
+```
+
+
+## Justificación
+
+tabla de los codigos y sustancias que representan:
+
+| Código | Sustancia |
+| --- | --- |
+| F10 | Alcohol |
+| F11 | Opioides |
+| F12 | Cannabinoides |
+| F13 | Sedantes o hipnóticos |
+| F14 | Cocaína |
+| F15 | Otros estimulantes, incluida la cafeína |
+| F16 | Alucinógenos |
+| F17 | Tabaco |
+| F18 | Solventes volátiles (inhalantes) |
+| F19 | Múltiples drogas y otras sustancias psicoactivas |
+
+tiene sentido modelarlos juntos porque es suficiente dado que el objetivo es la "internación por uso de sustancias" como fenómeno en el precio de servicio de salud. La condición es que la sustancia y el cuadro clínico entren al modelo como variables explicativas, no que se pierdan. 
+
+**Argumentos a favor**
+ 
+a OMS los define como un bloque único con un mismo eje de cuadros clínicos (.0–.9) que vale para todas las sustancias. comparten mecanismos (dependencia, abstinencia, psicosis inducida), escalas y tratamientos. También comparten la red de atención en Brasil: CAPS AD, camas psiquiátricas en hospital general y clínica médica.
+
+```{r}
+# referencia
+```
+
+
+## Conclusiones
+
+
+
+## Limitaciones
+
+- el muestreo es aleatorio contemplando los dos años, puede que si alguien quisiera usar el modelo en 2026 no seria tan correcto por la forma del muestreo contemplado.
+
+## Referencias
+
+
