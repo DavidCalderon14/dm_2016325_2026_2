@@ -3131,7 +3131,14 @@ vertical-align: -.125em;
   </ul></li>
   <li><a href="#valores-faltantes" id="toc-valores-faltantes" class="nav-link" data-scroll-target="#valores-faltantes"><span class="header-section-number">7.5</span> Valores faltantes</a></li>
   </ul></li>
-  <li><a href="#modelamiento-predictivo" id="toc-modelamiento-predictivo" class="nav-link" data-scroll-target="#modelamiento-predictivo"><span class="header-section-number">8</span> Modelamiento predictivo</a></li>
+  <li><a href="#modelamiento-predictivo" id="toc-modelamiento-predictivo" class="nav-link" data-scroll-target="#modelamiento-predictivo"><span class="header-section-number">8</span> Modelamiento predictivo</a>
+  <ul class="collapse">
+  <li><a href="#estrategia-de-modelamiento" id="toc-estrategia-de-modelamiento" class="nav-link" data-scroll-target="#estrategia-de-modelamiento"><span class="header-section-number">8.1</span> Estrategia de modelamiento</a></li>
+  <li><a href="#variables-según-el-momento-en-que-se-conocen" id="toc-variables-según-el-momento-en-que-se-conocen" class="nav-link" data-scroll-target="#variables-según-el-momento-en-que-se-conocen"><span class="header-section-number">8.2</span> Variables según el momento en que se conocen</a></li>
+  <li><a href="#valores-extremos" id="toc-valores-extremos" class="nav-link" data-scroll-target="#valores-extremos"><span class="header-section-number">8.3</span> Valores extremos</a></li>
+  <li><a href="#validación-cruzada" id="toc-validación-cruzada" class="nav-link" data-scroll-target="#validación-cruzada"><span class="header-section-number">8.4</span> Validación cruzada</a></li>
+  <li><a href="#evaluación-en-el-conjunto-de-prueba" id="toc-evaluación-en-el-conjunto-de-prueba" class="nav-link" data-scroll-target="#evaluación-en-el-conjunto-de-prueba"><span class="header-section-number">8.5</span> Evaluación en el conjunto de prueba</a></li>
+  </ul></li>
   <li><a href="#interpretación-con-shap" id="toc-interpretación-con-shap" class="nav-link" data-scroll-target="#interpretación-con-shap"><span class="header-section-number">9</span> Interpretación con SHAP</a></li>
   <li><a href="#conclusiones-limitaciones-y-trabajos-futuros" id="toc-conclusiones-limitaciones-y-trabajos-futuros" class="nav-link" data-scroll-target="#conclusiones-limitaciones-y-trabajos-futuros"><span class="header-section-number">10</span> Conclusiones, limitaciones y trabajos futuros</a></li>
   </ul>
@@ -3439,19 +3446,13 @@ FONTE_ORC  132803              0                     0      132803       56.94
 CGC_HOSP    23323              0                     0       23323       10.00</code></pre>
 </div>
 </div>
-<div class="callout callout-style-default callout-warning callout-titled">
-<div class="callout-header d-flex align-content-center">
-<div class="callout-icon-container">
-<i class="callout-icon"></i>
-</div>
-<div class="callout-title-container flex-fill">
-REVISAR ANTES DE ENTREGAR (borrar este recuadro)
-</div>
-</div>
-<div class="callout-body-container callout-body">
-<p>Esta tabla cubre los faltantes de <strong>todas</strong> las columnas de los registros originales, no solo del costo. Falta: (1) revisarla columna por columna; (2) decidir qué hacer con cada variable que se conserve (imputar, tratarla como categoría propia o excluirla); (3) escribir aquí la lectura de la tabla.</p>
-</div>
-</div>
+<p>Dieciséis columnas tienen 99 % o más de faltantes (entre ellas el número de procedimiento, la identificación del auditor, el aviso de infección hospitalaria, las justificaciones de auditoría y los diagnósticos secundarios del 2 al 9). No aportan información suficiente para el modelo y se eliminan.</p>
+<p>Otras cuatro tienen faltantes parciales, y en cada una la causa del faltante decide su tratamiento, más que su porcentaje:</p>
+<ul>
+<li><strong>Diagnóstico secundario 1 (90,6 %).</strong> La ausencia significa que la internación no registra un diagnóstico secundario, no que el dato se haya perdido. Esa información se conserva en las variables derivadas (<code>N_DIAG_SEC</code>, <code>TIENE_DIAG_SEC</code> y <code>CAPITULO_DIAG_SEC</code>), que muestran una asociación casi nula con el costo, por lo que el diagnóstico específico no se agrega.</li>
+<li><strong>Fuente presupuestaria (56,9 %).</strong> El campo existe solo desde marzo de 2025, así que el faltante corresponde a los meses anteriores. Donde existe, vale siempre cero: sin variación no hay información, y se elimina.</li>
+<li><strong>CNPJ de la entidad mantenedora (70,2 %) y CNPJ del establecimiento (10,0 %).</strong> Son identificadores tributarios. El establecimiento ya está representado por el código CNES, que está completo, y su naturaleza jurídica ya se incluye en el análisis (<code>NAT_JUR</code>); por sí mismos no explican el costo. Se eliminan como identificadores.</li>
+</ul>
 </section>
 <section id="columnas-eliminadas" class="level2" data-number="3.8">
 <h2 data-number="3.8" class="anchored" data-anchor-id="columnas-eliminadas"><span class="header-section-number">3.8</span> Columnas eliminadas</h2>
@@ -4227,6 +4228,168 @@ REVISAR ANTES DE ENTREGAR (borrar este recuadro)
 </section>
 <section id="modelamiento-predictivo" class="level1" data-number="8">
 <h1 data-number="8"><span class="header-section-number">8</span> Modelamiento predictivo</h1>
+<p>El objetivo es estimar el costo final de una internación por trastornos por uso de sustancias a partir de sus características clínicas, del hospital y del territorio, sin usar variables que contengan el costo o permitan reconstruirlo.</p>
+<section id="estrategia-de-modelamiento" class="level2" data-number="8.1">
+<h2 data-number="8.1" class="anchored" data-anchor-id="estrategia-de-modelamiento"><span class="header-section-number">8.1</span> Estrategia de modelamiento</h2>
+<p>Como el costo es muy asimétrico, los modelos se ajustan sobre log(<code>VAL_TOT</code>) y las predicciones se devuelven a reales con la exponencial. Esa transformación estima la mediana condicional del costo, que es la cantidad que minimiza el error absoluto y por eso es coherente con el WAPE, la métrica de evaluación. La contrapartida es que el costo total predicho tiende a quedar por debajo del observado, porque en una distribución asimétrica la media supera a la mediana; por eso se reporta también el sesgo del total.</p>
+<p>Se comparan dos modelos con propósitos distintos. La regresión lineal regularizada (Ridge) sobre el logaritmo del costo es el modelo estadístico de referencia: sus coeficientes son interpretables, pero solo capta efectos aditivos. LightGBM, un ensamble de árboles con gradiente, capta no linealidades e interacciones y maneja de forma nativa categóricas con muchos niveles, como el establecimiento (<code>CNES</code>) o el procedimiento solicitado (<code>PROC_SOLIC</code>). Los pasos que aprenden de los datos (agrupar categorías raras, imputar, escalar, codificar) se ajustan dentro de cada partición de la validación cruzada, de modo que ninguna información de la partición de validación llega al ajuste. Las categorías con menos de 100 internaciones en el conjunto de ajuste se agrupan en una categoría “Rara”; la regla usa solo frecuencias, no el costo.</p>
+</section>
+<section id="variables-según-el-momento-en-que-se-conocen" class="level2" data-number="8.2">
+<h2 data-number="8.2" class="anchored" data-anchor-id="variables-según-el-momento-en-que-se-conocen"><span class="header-section-number">8.2</span> Variables según el momento en que se conocen</h2>
+<p>La pregunta de negocio determina qué variables son legítimas. Con las variables conocidas al ingreso se puede estimar el costo antes de que ocurra la estancia, útil para presupuestar. Las variables que solo se conocen al alta, y en particular los días de permanencia, permiten estimar el costo de una estancia ya completada, útil para auditar o proyectar el gasto cerrado. Los días de permanencia son además el mecanismo por el cual el SUS paga buena parte de la internación, de modo que pueden acercar el modelo a una regla de pago. Por eso se comparan tres escenarios y la decisión se toma con la evidencia de la validación cruzada.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb74"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb74-1"><a href="#cb74-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> modelos <span class="im">as</span> md</span>
+<span id="cb74-2"><a href="#cb74-2" aria-hidden="true" tabindex="-1"></a>md.resumen_escenarios()</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>                   variables  \
+Ingreso                   21   
+B (sin DIAS_PERM)         26   
+A (con DIAS_PERM)         27   
+
+                                                           se agrega  
+Ingreso                                         conocidas al ingreso  
+B (sin DIAS_PERM)  PROC_REA, DESENLACE, TIENE_DIAG_SEC, N_DIAG_SE...  
+A (con DIAS_PERM)                                          DIAS_PERM  </code></pre>
+</div>
+</div>
+<p>En ningún escenario entran los componentes del valor (<code>VAL_SH</code>, <code>VAL_SP</code> y demás), <code>US_TOT</code>, ni las variables que miden diarias o estancia en UTI facturadas (<code>QT_DIARIAS</code>, <code>UTI_MES_TO</code>, <code>DIAR_ACOM</code>, <code>N_REGISTROS</code>, <code>USO_UTI</code>, <code>LARGA_PERM</code>), porque forman parte del costo o de su mecanismo de pago.</p>
+<div class="callout callout-style-default callout-warning callout-titled">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+REVISAR ANTES DE ENTREGAR (borrar este recuadro)
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>Decisiones que tomé por mi cuenta y debes confirmar o cambiar en <code>scripts/modelos.py</code>: (1) <code>PROC_REA</code>, <code>DESENLACE</code> y los diagnósticos secundarios se consideran legítimos al alta; <code>PROC_REA</code> está muy ligado a la tarifa, así que mira cuánto mejora el escenario B frente a “Ingreso”; (2) <code>USO_UTI</code> y <code>LARGA_PERM</code> quedan fuera por ser derivadas de la estancia y la UTI facturadas; (3) el umbral de categoría rara es 100 internaciones (<code>MIN_N_RARA</code>).</p>
+</div>
+</div>
+</section>
+<section id="valores-extremos" class="level2" data-number="8.3">
+<h2 data-number="8.3" class="anchored" data-anchor-id="valores-extremos"><span class="header-section-number">8.3</span> Valores extremos</h2>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb76"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb76-1"><a href="#cb76-1" aria-hidden="true" tabindex="-1"></a>resumen_extremos, umbral_extremo <span class="op">=</span> md.definir_extremos(train)</span>
+<span id="cb76-2"><a href="#cb76-2" aria-hidden="true" tabindex="-1"></a>resumen_extremos</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>umbral (R$)           47885.30
+n extremos                2.00
+% de internaciones        0.00
+% del costo total         0.08
+Name: valor, dtype: float64</code></pre>
+</div>
+</div>
+<p>Se consideran extremos los costos por encima del límite de Tukey calculado en escala logarítmica con el conjunto de entrenamiento. Son pocas internaciones, pero concentran una parte desproporcionada del costo, por lo que no se eliminan ni se recortan: el modelo debe poder estimarlas, y el desempeño sobre ellas se reporta por separado.</p>
+</section>
+<section id="validación-cruzada" class="level2" data-number="8.4">
+<h2 data-number="8.4" class="anchored" data-anchor-id="validación-cruzada"><span class="header-section-number">8.4</span> Validación cruzada</h2>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb78"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb78-1"><a href="#cb78-1" aria-hidden="true" tabindex="-1"></a>cv <span class="op">=</span> md.comparar_modelos(train)</span>
+<span id="cb78-2"><a href="#cb78-2" aria-hidden="true" tabindex="-1"></a>cv</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>           escenario          modelo  n_variables  WAPE %  ± WAPE  R² (log)  \
+0            Ingreso     Ridge (log)           21   52.01    0.30      0.60   
+1            Ingreso  LightGBM (log)           21   49.49    0.27      0.64   
+2  B (sin DIAS_PERM)     Ridge (log)           26   50.70    0.19      0.62   
+3  B (sin DIAS_PERM)  LightGBM (log)           26   46.78    0.06      0.67   
+4  A (con DIAS_PERM)     Ridge (log)           27   12.54    0.22      0.90   
+5  A (con DIAS_PERM)  LightGBM (log)           27    9.36    0.24      0.94   
+
+   MAE (R$)  sesgo total %  
+0    671.81         -26.03  
+1    639.25         -24.16  
+2    654.89         -24.93  
+3    604.17         -22.47  
+4    161.97          -6.46  
+5    120.93          -4.12  </code></pre>
+</div>
+</div>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb80"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb80-1"><a href="#cb80-1" aria-hidden="true" tabindex="-1"></a>md.elegir_alpha(train, md.ESCENARIOS[<span class="st">&quot;A (con DIAS_PERM)&quot;</span>])</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>   alpha  WAPE %
+0      1   12.48
+1     10   12.54
+2    100   13.30</code></pre>
+</div>
+</div>
+<div class="callout callout-style-default callout-warning callout-titled">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+REVISAR ANTES DE ENTREGAR (borrar este recuadro)
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>Falta escribir aquí la lectura de las dos tablas anteriores con tus resultados reales: (1) cuánto baja el WAPE al pasar de “Ingreso” a B y de B a A, y qué implica sobre depender de <code>DIAS_PERM</code> y <code>PROC_REA</code>; (2) cuál modelo gana en cada escenario y por cuánto frente a la desviación entre particiones (<code>± WAPE</code>); (3) el sesgo del total; (4) si el WAPE de alguno alcanza el 15 %; (5) si cambiar <code>alpha</code> mueve el resultado. Pásame las tablas y redacto la lectura.</p>
+</div>
+</div>
+</section>
+<section id="evaluación-en-el-conjunto-de-prueba" class="level2" data-number="8.5">
+<h2 data-number="8.5" class="anchored" data-anchor-id="evaluación-en-el-conjunto-de-prueba"><span class="header-section-number">8.5</span> Evaluación en el conjunto de prueba</h2>
+<p>El conjunto de prueba se usa una sola vez, con el escenario que se haya elegido a partir de la validación cruzada.</p>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb82"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb82-1"><a href="#cb82-1" aria-hidden="true" tabindex="-1"></a>test <span class="op">=</span> base[base[<span class="st">&quot;PARTICION&quot;</span>] <span class="op">==</span> <span class="st">&quot;test&quot;</span>]</span>
+<span id="cb82-2"><a href="#cb82-2" aria-hidden="true" tabindex="-1"></a>ESCENARIO_FINAL <span class="op">=</span> <span class="st">&quot;A (con DIAS_PERM)&quot;</span>      <span class="co"># REVISAR: se confirma con la tabla de validación cruzada</span></span>
+<span id="cb82-3"><a href="#cb82-3" aria-hidden="true" tabindex="-1"></a>variables_finales <span class="op">=</span> md.ESCENARIOS[ESCENARIO_FINAL]</span>
+<span id="cb82-4"><a href="#cb82-4" aria-hidden="true" tabindex="-1"></a>res_test, ajustados, predicciones <span class="op">=</span> md.evaluar_test(train, test, variables_finales)</span>
+<span id="cb82-5"><a href="#cb82-5" aria-hidden="true" tabindex="-1"></a>res_test</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>           modelo  WAPE % (test)  WAPE % sin extremos  WAPE % solo extremos  \
+0     Ridge (log)          12.55                12.24                 77.02   
+1  LightGBM (log)           9.47                 9.19                 69.37   
+
+   R² (log)  MAE (R$)  sesgo total %  
+0      0.90    162.54          -6.56  
+1      0.94    122.71          -4.33  </code></pre>
+</div>
+</div>
+<div class="cell">
+<details class="code-fold">
+<summary>Código</summary>
+<div class="sourceCode cell-code" id="cb84"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb84-1"><a href="#cb84-1" aria-hidden="true" tabindex="-1"></a>md.error_por_tramo(test, predicciones[<span class="st">&quot;LightGBM (log)&quot;</span>])</span></code><button title="Copiar al portapapeles" class="code-copy-button"><i class="bi"></i></button></pre></div>
+</details>
+<div class="cell-output cell-output-stdout">
+<pre><code>              n  costo_medio  WAPE %  % del error total
+tramo                                                  
+0–50 %    14273        244.9    19.8               19.8
+50–90 %   11312       1557.7     7.2               36.6
+90–99 %    2566       5002.1     5.3               19.3
+99–100 %    275      10426.1    29.6               24.3</code></pre>
+</div>
+</div>
+<div class="callout callout-style-default callout-warning callout-titled">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+REVISAR ANTES DE ENTREGAR (borrar este recuadro)
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>Confirmar <code>ESCENARIO_FINAL</code> con la validación cruzada y redactar la lectura del desempeño en prueba: WAPE total, con y sin extremos, sesgo del total y en qué tramo de costo se concentra el error.</p>
+</div>
+</div>
+</section>
 </section>
 <section id="interpretación-con-shap" class="level1" data-number="9">
 <h1 data-number="9"><span class="header-section-number">9</span> Interpretación con SHAP</h1>

@@ -175,10 +175,13 @@ La edad se registra en unidades distintas (horas, días, meses o años) según u
 rep["faltantes_registros"]
 ```
 
-::: {.callout-warning}
-## REVISAR ANTES DE ENTREGAR (borrar este recuadro)
-Esta tabla cubre los faltantes de **todas** las columnas de los registros originales, no solo del costo. Falta: (1) revisarla columna por columna; (2) decidir qué hacer con cada variable que se conserve (imputar, tratarla como categoría propia o excluirla); (3) escribir aquí la lectura de la tabla.
-:::
+Dieciséis columnas tienen 99 % o más de faltantes (entre ellas el número de procedimiento, la identificación del auditor, el aviso de infección hospitalaria, las justificaciones de auditoría y los diagnósticos secundarios del 2 al 9). No aportan información suficiente para el modelo y se eliminan.
+
+Otras cuatro tienen faltantes parciales, y en cada una la causa del faltante decide su tratamiento, más que su porcentaje:
+
+- **Diagnóstico secundario 1 (90,6 %).** La ausencia significa que la internación no registra un diagnóstico secundario, no que el dato se haya perdido. Esa información se conserva en las variables derivadas (`N_DIAG_SEC`, `TIENE_DIAG_SEC` y `CAPITULO_DIAG_SEC`), que muestran una asociación casi nula con el costo, por lo que el diagnóstico específico no se agrega.
+- **Fuente presupuestaria (56,9 %).** El campo existe solo desde marzo de 2025, así que el faltante corresponde a los meses anteriores. Donde existe, vale siempre cero: sin variación no hay información, y se elimina.
+- **CNPJ de la entidad mantenedora (70,2 %) y CNPJ del establecimiento (10,0 %).** Son identificadores tributarios. El establecimiento ya está representado por el código CNES, que está completo, y su naturaleza jurídica ya se incluye en el análisis (`NAT_JUR`); por sí mismos no explican el costo. Se eliminan como identificadores.
 
 ## Columnas eliminadas
 
@@ -416,15 +419,102 @@ explicitos
 rep["faltantes_base"]
 ```
 
-::: {.callout-warning}
-## REVISAR ANTES DE ENTREGAR (borrar este recuadro)
-La tabla anterior cubre los faltantes de **todas** las variables de la base de modelamiento: celdas vacías, texto vacío y categorías que codifican la ausencia ("Sin información", "Otra", "Otro", "Sin cuarto carácter"). Falta: (1) revisarla variable por variable; (2) decidir el tratamiento de cada una; (3) ajustar la lectura de abajo según lo que muestre.
-:::
-
-La base de modelamiento no tiene celdas vacías: los faltantes aparecen codificados como una categoría. El caso más relevante es el cuarto carácter del diagnóstico: 5.421 internaciones (3,8 %) están registradas solo con tres caracteres, por lo que se desconoce su cuadro clínico. Los demás faltantes codificados son marginales (por ejemplo, 16 desenlaces y una especialidad de cama clasificados como "otro"). Un 8,5 % adicional tiene el cuadro "no especificado" (.9), que es un código válido de la clasificación y no un faltante, aunque aporta poca información clínica.
+La base de modelamiento no tiene celdas vacías: los faltantes aparecen codificados como una categoría. El caso más relevante es el cuarto carácter del diagnóstico: 5.421 internaciones (3,8 %) están registradas solo con tres caracteres, por lo que se desconoce su cuadro clínico. Los demás faltantes codificados son marginales (por ejemplo, 16 desenlaces y una especialidad de cama clasificados como "otro"). Un 8,5 % adicional tiene el cuadro "no especificado" (.9), que es un código válido de la clasificación y no un faltante, aunque aporta poca información clínica. No hay celdas vacías que imputar. Las categorías que codifican ausencia se conservan como categoría propia: "sin cuarto carácter" tiene un perfil de costo distinto al de "no especificado" (mediana de R$ 399 frente a R$ 269), por lo que no se unifican. Los 16 desenlaces y la especialidad clasificados como "otro" son tan pocos que, en el modelamiento, se agrupan con las demás categorías raras.
 
 # Modelamiento predictivo
 
+El objetivo es estimar el costo final de una internación por trastornos por uso de sustancias a partir de sus características clínicas, del hospital y del territorio, sin usar variables que contengan el costo o permitan reconstruirlo.
+
+## Estrategia de modelamiento
+
+Como el costo es muy asimétrico, los modelos se ajustan sobre log(`VAL_TOT`) y las predicciones se devuelven a reales con la exponencial. Esa transformación estima la mediana condicional del costo, que es la cantidad que minimiza el error absoluto y por eso es coherente con el WAPE, la métrica de evaluación. No se recortan valores extremos: con la regla de Tukey aplicada al logaritmo del costo en el conjunto de entrenamiento, solo dos internaciones superan R$ 47.885 y representan el 0,08 % del costo, por lo que su efecto sobre el ajuste es mínimo.
+
+Se comparan dos modelos con propósitos distintos. La regresión lineal regularizada (Ridge) sobre el logaritmo del costo es el modelo estadístico de referencia: sus coeficientes son interpretables, pero solo capta efectos aditivos. LightGBM, un ensamble de árboles con gradiente, capta no linealidades e interacciones y maneja de forma nativa categóricas con muchos niveles, como el establecimiento (`CNES`) o el procedimiento solicitado (`PROC_SOLIC`). Ambos usan las mismas variables y la misma variable respuesta. La única diferencia de representación es que el modelo lineal recibe en logaritmo las numéricas muy asimétricas (días de permanencia, población), porque su efecto sobre el log del costo es aproximadamente lineal en esa escala, mientras que en LightGBM no hace falta: los árboles dividen por umbrales, y una transformación creciente produce exactamente los mismos cortes.
+
+Los pasos que aprenden de los datos (agrupar categorías raras, imputar, escalar, codificar) se ajustan dentro de cada partición de la validación cruzada, de modo que ninguna información de la partición de validación llega al ajuste. Las categorías con menos de 100 internaciones en el conjunto de ajuste se agrupan en una categoría "Rara"; la regla usa solo frecuencias, no el costo.
+
+Al volver a reales con la exponencial el modelo estima la mediana condicional y no la media. Como en una distribución asimétrica la media supera a la mediana, el costo total predicho queda por debajo del observado y el sesgo del total es negativo. La subestimación crece con la dispersión del costo que el modelo no logra explicar: con pocas variables explicativas el total se subestima en torno a una cuarta parte, y con la estancia incluida baja a pocos puntos.
+
+## Variables según el momento en que se conocen
+
+La pregunta de negocio determina qué variables son legítimas. Con las variables conocidas al ingreso se puede estimar el costo antes de que ocurra la estancia, útil para presupuestar. Las variables que solo se conocen al alta, y en particular los días de permanencia, permiten estimar el costo de una estancia ya completada, útil para auditar o proyectar el gasto cerrado. Los días de permanencia son además el mecanismo por el cual el SUS paga buena parte de la internación, de modo que pueden acercar el modelo a una regla de pago. Por eso se comparan cuatro escenarios y la decisión se toma con la evidencia de la validación cruzada.
+
+```{python}
+#| label: escenarios
+import modelos as md
+md.resumen_escenarios()
+```
+
+El escenario C agrega las demás medidas de estancia y UTI facturadas (diarias facturadas, días de UTI, número de registros mensuales, indicadores de UTI y de estancia prolongada). Se evalúa porque, al derivar de los mismos registros de pago, pueden aportar información adicional o repetir la que ya aporta `DIAS_PERM`; la comparación con A lo muestra. Solo quedan fuera de todos los escenarios los montos del propio costo: los componentes del valor y `US_TOT`.
+
+## Evidencia por variable
+
+```{python}
+#| label: seleccion
+evidencia = md.evidencia_variables(train, md.ESCENARIOS["C (con estancia y UTI facturadas)"])
+evidencia
+```
+
+Con decenas de miles de internaciones casi cualquier asociación resulta estadísticamente significativa, de modo que el valor p no distingue entre variables. Por eso la tabla combina tres medidas calculadas solo con el conjunto de entrenamiento: el tamaño del efecto sobre log(`VAL_TOT`) (η² para categóricas, ρ² de Spearman para numéricas), su valor p, y cuánto aumenta el WAPE cuando se destruye la información de la variable permutándola en un 20 % de entrenamiento que el modelo no vio al ajustarse.
+
+## Validación cruzada
+
+```{python}
+#| label: cv
+cv = md.comparar_modelos(train)
+cv
+```
+
+La validación cruzada de cinco particiones muestra tres hechos. Primero, con solo las variables conocidas al ingreso ningún modelo se acerca al 15 %: el WAPE es de 52,0 % con Ridge y 49,5 % con LightGBM, con R² en log de 0,60 y 0,64. Segundo, añadir lo conocido al alta (escenario B) mejora poco, 1,3 y 2,7 puntos de WAPE respectivamente, lo que indica que el procedimiento realizado, el desenlace y los diagnósticos secundarios no reconstruyen el costo: si el procedimiento fijara el valor, el error caería de forma abrupta. Tercero, `DIAS_PERM` cambia el problema: con ella el WAPE baja a 12,5 % (Ridge) y 9,4 % (LightGBM) y el R² en log sube a 0,90 y 0,94. El SUS paga en buena parte por diaria, de modo que la estancia explica la mayor parte del costo: lo que se conoce al ingreso no basta para predecirlo con precisión útil, y sí lo permite saber cuánto duró la internación. En el escenario A, LightGBM supera a Ridge por 3,2 puntos, una diferencia mucho mayor que la variación entre particiones (± 0,2), por lo que no se debe al azar de la partición.
+
+Los R² de la tabla se calculan sobre las particiones de validación, es decir, sobre datos que el modelo no usó al ajustarse, por lo que ya descuentan el sobreajuste que el R² ajustado corrige cuando se mide con los datos de entrenamiento. El aumento de cerca de 0,28 al agregar `DIAS_PERM` no se explica entonces por sumar una variable más. El sesgo del total pasa de alrededor de −24 % en el escenario de ingreso a −4 % (LightGBM) y −6 % (Ridge) en el escenario A, por la razón explicada en la estrategia: cuanto más costo explica el modelo, menos separa la mediana de la media.
+
+```{python}
+#| label: alpha
+md.elegir_alpha(train, md.ESCENARIOS["A (con DIAS_PERM)"])
+```
+
+El WAPE de Ridge casi no cambia con el valor de alpha, de modo que el resultado es estable frente a la regularización. Los hiperparámetros se eligen por validación cruzada dentro del conjunto de entrenamiento: alpha en Ridge y, en LightGBM, el número de hojas por árbol, con el número de árboles definido por parada temprana en cada partición.
+
+```{python}
+#| label: lgbm-hiperparametros
+ESCENARIO_FINAL = "A (con DIAS_PERM)"
+ajuste_lgbm = md.afinar_lgbm(train, md.ESCENARIOS[ESCENARIO_FINAL])
+parametros_lgbm = md.parametros_elegidos(ajuste_lgbm)
+ajuste_lgbm
+```
+
+## Evaluación en el conjunto de prueba
+
+El conjunto de prueba se usa una sola vez, con el escenario A y los hiperparámetros elegidos en la validación cruzada.
+
+```{python}
+#| label: test
+test = base[base["PARTICION"] == "test"]
+variables_finales = md.presentes(train, md.ESCENARIOS[ESCENARIO_FINAL])
+res_test, ajustados, predicciones = md.evaluar_test(train, test, variables_finales,
+                                                     parametros_lgbm=parametros_lgbm)
+res_test
+```
+
+En el conjunto de prueba, LightGBM alcanza un WAPE cercano al 9,5 % y Ridge cercano al 12,6 %, ambos por debajo del 15 % exigido y prácticamente iguales a los de validación cruzada, lo que indica que no hay sobreajuste. El costo total se subestima entre 4 % y 7 %.
+
+```{python}
+#| label: error-tramos
+md.error_por_tramo(test, predicciones["LightGBM (log)"])
+```
+
+El error no se reparte de forma pareja. En términos relativos, el modelo es más preciso en las internaciones de costo medio y alto (percentiles 50 a 99, con WAPE de 7,2 % y 5,3 %) y menos preciso en los extremos de la distribución. En la mitad más barata (WAPE de 19,8 %, costo medio de R$ 245) errores pequeños en reales pesan mucho en proporción. En el 1 % más caro el WAPE es de 29,6 %: son 275 internaciones que aportan el 24,3 % del error absoluto total, probablemente porque hay pocos ejemplos de estancias tan costosas y su dispersión es mayor. El tramo que más error absoluto reúne es el de 50 a 90 % (36,6 %), pero solo porque concentra la mayor parte del costo. Como el interés del problema está en los costos altos, el 1 % superior es el tramo que más conviene vigilar.
+
+::: {.callout-warning}
+## REVISAR ANTES DE ENTREGAR (borrar este recuadro)
+Faltan por leer, con los resultados reales de esta corrida: (1) la fila del escenario C de `cv`, para decidir si las variables de estancia y UTI facturadas aportan algo más que `DIAS_PERM` o solo lo repiten; (2) la tabla `evidencia`, para decidir qué variables se conservan; (3) la tabla de hiperparámetros; (4) las cifras de `res_test`, que cambian un poco con los hiperparámetros elegidos y deben reemplazar las del párrafo de prueba y las de la tabla por tramos.
+:::
+
 # Interpretación con SHAP
+
+```{r}
+
+```
 
 # Conclusiones, limitaciones y trabajos futuros
