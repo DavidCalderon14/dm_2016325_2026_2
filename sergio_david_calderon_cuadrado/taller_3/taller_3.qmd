@@ -1,7 +1,6 @@
 ---
 title: "Taller 3 — Costo de las internaciones por uso de sustancias psicoactivas (CIE-10 F10–F19) en el SUS"
-subtitle: "Minería de Datos (2016325)"
-author: "NOMBRE DEL ESTUDIANTE"
+author: "Sergio David Calderón Cuadrado"
 date: today
 lang: es
 format:
@@ -15,6 +14,7 @@ execute:
   warning: false
   message: false
 ---
+
 
 ```{r setup}
 #| include: false
@@ -167,6 +167,17 @@ rep["edad"]
 ```
 
 La edad se registra en unidades distintas (horas, días, meses o años) según un código auxiliar. Se llevó todo a años y se contrastó con la edad calculada a partir de la fecha de nacimiento y la de ingreso, para detectar inconsistencias. No hay edades faltantes y ninguna difiere en más de un año de la calculada con la fecha de nacimiento, por lo que la conversión de unidades es coherente.
+
+### Por año de ingreso
+
+```{python}
+#| label: costo-anio
+tabla_anio, comparacion_anios = ds.costo_por_anio(base)
+print(comparacion_anios.to_string())
+tabla_anio
+```
+
+Como el periodo cubre dos años, conviene descartar que uno sea sistemáticamente más costoso, por inflación, cambios de tarifa o de composición de los casos. La tabla compara el costo por año de ingreso. Con decenas de miles de internaciones el valor p de la prueba de Mann–Whitney es casi siempre cercano a 0, por lo que se reportan también la probabilidad de que un costo de un año supere a uno del otro (0,5 significa sin diferencia) y la diferencia relativa de las medianas. Complementa esta comparación que el año de ingreso explica solo el 0,18 % de la varianza del logaritmo del costo (η² = 0,0018, ver tabla de evidencia por variable) y que, en el modelo, permutarlo no cambia el WAPE (0,05 puntos). Los valores están en reales corrientes, sin ajuste por inflación, de modo que cualquier diferencia entre años mezclaría el cambio de precios con el de tarifas y casos.
 
 ## Valores faltantes en los registros originales
 
@@ -455,7 +466,11 @@ evidencia = md.evidencia_variables(train, md.ESCENARIOS["C (con estancia y UTI f
 evidencia
 ```
 
-Con decenas de miles de internaciones casi cualquier asociación resulta estadísticamente significativa, de modo que el valor p no distingue entre variables. Por eso la tabla combina tres medidas calculadas solo con el conjunto de entrenamiento: el tamaño del efecto sobre log(`VAL_TOT`) (η² para categóricas, ρ² de Spearman para numéricas), su valor p, y cuánto aumenta el WAPE cuando se destruye la información de la variable permutándola en un 20 % de entrenamiento que el modelo no vio al ajustarse.
+Con decenas de miles de internaciones casi cualquier asociación resulta estadísticamente significativa, de modo que el valor p no distingue entre variables: en la tabla es prácticamente 0 en todas, salvo `N_DIAG_SEC` (0,085) y `TIENE_DIAG_SEC` (0,003). Por eso la tabla combina tres medidas calculadas solo con el conjunto de entrenamiento: el tamaño del efecto sobre log(`VAL_TOT`) (η² para categóricas, ρ² de Spearman para numéricas), su valor p, y cuánto aumenta el WAPE cuando se destruye la información de la variable permutándola en un 20 % de entrenamiento que el modelo no vio al ajustarse.
+
+La pérdida de WAPE se concentra en la estancia: `DIAS_PERM_SUMA`, `QT_DIARIAS` y `DIAS_PERM` (entre 29 y 43 puntos). `DIAS_PERM_SUMA` y `DIAS_PERM` tienen prácticamente el mismo tamaño de efecto (0,8385 y 0,8384) y `QT_DIARIAS` uno muy cercano (0,80): son versiones de una misma información, por lo que su importancia individual se reparte entre ellas. Tras la estancia pesan el establecimiento (`CNES`, 11,5 puntos), el procedimiento realizado y el solicitado (10,5 y 8,3), la especialidad (3,6), la unidad federativa y la naturaleza jurídica (alrededor de 2) y la población del municipio del hospital (1,7). `N_REGISTROS` y `LARGA_PERM` se asocian con el costo (0,39 y 0,36), pero su pérdida al permutarlas es nula: repiten la duración. Las variables del paciente y del cuadro clínico (sustancia, cuadro, edad, sexo, carácter de la internación) tienen una pérdida cercana a cero. El cuadro, por ejemplo, se asocia por sí solo con el costo (η² = 0,13), pero una vez conocidos la estancia y el procedimiento aporta poca información adicional, probablemente porque el cuadro clínico ya se refleja en cuánto dura la internación y en qué se hace.
+
+Las variables con pérdida cercana a cero (sexo, grupo de edad, sustancia, carácter de la internación, entre otras) se conservan en el escenario final. La evidencia anterior identifica candidatas a retirar, pero el modelo reducido no se validó, de modo que depurar el escenario con ella queda como mejora futura.
 
 ## Validación cruzada
 
@@ -469,6 +484,8 @@ La validación cruzada de cinco particiones muestra tres hechos. Primero, con so
 
 Los R² de la tabla se calculan sobre las particiones de validación, es decir, sobre datos que el modelo no usó al ajustarse, por lo que ya descuentan el sobreajuste que el R² ajustado corrige cuando se mide con los datos de entrenamiento. El aumento de cerca de 0,28 al agregar `DIAS_PERM` no se explica entonces por sumar una variable más. El sesgo del total pasa de alrededor de −24 % en el escenario de ingreso a −4 % (LightGBM) y −6 % (Ridge) en el escenario A, por la razón explicada en la estrategia: cuanto más costo explica el modelo, menos separa la mediana de la media.
 
+El escenario C reduce el WAPE de LightGBM a 5,5 % (10,6 % en Ridge) y acerca el sesgo del total a −1,3 %, pero lo hace con siete variables más que provienen de los mismos registros de facturación: diarias facturadas, días de UTI y número de registros mensuales. Que el error baje cerca de un 40 % al incorporarlas sugiere que repiten el mecanismo de pago más que aportar una explicación clínica o del hospital, de modo que el modelo pasaría de predecir el costo a reconstruir lo que se factura. El escenario A ya cumple la meta de WAPE inferior a 15 % con menos variables, y a igualdad de propósito se prefiere el modelo más simple. Además, con A el efecto de la estancia queda en una sola variable en lugar de repartirse entre varias medidas casi redundantes, lo que facilita la interpretación con SHAP. Se descarta C y se adopta A como escenario final.
+
 ```{python}
 #| label: alpha
 md.elegir_alpha(train, md.ESCENARIOS["A (con DIAS_PERM)"])
@@ -478,43 +495,165 @@ El WAPE de Ridge casi no cambia con el valor de alpha, de modo que el resultado 
 
 ```{python}
 #| label: lgbm-hiperparametros
-ESCENARIO_FINAL = "A (con DIAS_PERM)"
-ajuste_lgbm = md.afinar_lgbm(train, md.ESCENARIOS[ESCENARIO_FINAL])
+variables_finales = md.presentes(train, md.ESCENARIOS["A (con DIAS_PERM)"])
+ajuste_lgbm = md.afinar_lgbm(train, variables_finales)
 parametros_lgbm = md.parametros_elegidos(ajuste_lgbm)
 ajuste_lgbm
 ```
 
+El número de hojas casi no cambia el resultado: 31 y 63 hojas dan un WAPE de 8,9 %, frente a 9,1 % con 15, y todos mejoran el 9,4 % obtenido con los parámetros por defecto. Se elige la configuración con menor WAPE de validación, que requiere más árboles cuando cada uno es más simple, y la diferencia entre configuraciones es menor que la variación entre particiones (± 0,2), por lo que el modelo no es sensible a esta elección.
+
 ## Evaluación en el conjunto de prueba
 
-El conjunto de prueba se usa una sola vez, con el escenario A y los hiperparámetros elegidos en la validación cruzada.
+El conjunto de prueba se usa una sola vez, con las variables finales y los hiperparámetros elegidos en la validación cruzada.
 
 ```{python}
 #| label: test
 test = base[base["PARTICION"] == "test"]
-variables_finales = md.presentes(train, md.ESCENARIOS[ESCENARIO_FINAL])
 res_test, ajustados, predicciones = md.evaluar_test(train, test, variables_finales,
                                                      parametros_lgbm=parametros_lgbm)
 res_test
 ```
 
-En el conjunto de prueba, LightGBM alcanza un WAPE cercano al 9,5 % y Ridge cercano al 12,6 %, ambos por debajo del 15 % exigido y prácticamente iguales a los de validación cruzada, lo que indica que no hay sobreajuste. El costo total se subestima entre 4 % y 7 %.
+En el conjunto de prueba, LightGBM alcanza un WAPE de 8,95 % y Ridge de 12,55 %, ambos por debajo del 15 % exigido. Los valores coinciden con los de validación cruzada (8,94 % y 12,54 %), lo que indica que el modelo generaliza y no hay sobreajuste a la partición de entrenamiento. El R² en log es de 0,94 y 0,90, y el costo total se subestima 3,8 % con LightGBM y 6,6 % con Ridge, la subestimación esperada por estimar la mediana.
 
 ```{python}
 #| label: error-tramos
 md.error_por_tramo(test, predicciones["LightGBM (log)"])
 ```
 
-El error no se reparte de forma pareja. En términos relativos, el modelo es más preciso en las internaciones de costo medio y alto (percentiles 50 a 99, con WAPE de 7,2 % y 5,3 %) y menos preciso en los extremos de la distribución. En la mitad más barata (WAPE de 19,8 %, costo medio de R$ 245) errores pequeños en reales pesan mucho en proporción. En el 1 % más caro el WAPE es de 29,6 %: son 275 internaciones que aportan el 24,3 % del error absoluto total, probablemente porque hay pocos ejemplos de estancias tan costosas y su dispersión es mayor. El tramo que más error absoluto reúne es el de 50 a 90 % (36,6 %), pero solo porque concentra la mayor parte del costo. Como el interés del problema está en los costos altos, el 1 % superior es el tramo que más conviene vigilar.
-
-::: {.callout-warning}
-## REVISAR ANTES DE ENTREGAR (borrar este recuadro)
-Faltan por leer, con los resultados reales de esta corrida: (1) la fila del escenario C de `cv`, para decidir si las variables de estancia y UTI facturadas aportan algo más que `DIAS_PERM` o solo lo repiten; (2) la tabla `evidencia`, para decidir qué variables se conservan; (3) la tabla de hiperparámetros; (4) las cifras de `res_test`, que cambian un poco con los hiperparámetros elegidos y deben reemplazar las del párrafo de prueba y las de la tabla por tramos.
-:::
+El error no se reparte de forma pareja. En términos relativos, el modelo es más preciso en las internaciones de costo medio y alto (percentiles 50 a 99, con WAPE de 7,0 % y 4,8 %) y menos preciso en los extremos de la distribución. En la mitad más barata (WAPE de 19,2 %, costo medio de R$ 245) errores pequeños en reales pesan mucho en proporción. En el 1 % más caro el WAPE es de 27,0 %: son 275 internaciones que aportan el 23,5 % del error absoluto total, probablemente porque hay pocos ejemplos de estancias tan costosas y su dispersión es mayor. El tramo que más error absoluto reúne es el de 50 a 90 % (37,6 %), pero solo porque concentra la mayor parte del costo. Para quien use el modelo, estos tramos indican dónde sus estimaciones individuales son menos confiables.
 
 # Interpretación con SHAP
 
-```{r}
+Los valores SHAP descomponen la predicción de cada internación, en escala log(R$), como un valor base (la predicción promedio del modelo) más la contribución de cada variable. Como el modelo trabaja en logaritmo, exp(contribución) es un factor multiplicativo sobre el costo: 1,25 significa un costo 25 % mayor que el esperado y 0,80 uno 20 % menor. Se interpreta el modelo final (LightGBM) y se contrasta con el modelo lineal, sobre una muestra aleatoria de 5.000 internaciones del conjunto de prueba. Los SHAP describen cómo usa el modelo cada variable, no qué efecto tendría intervenir sobre ella.
 
+```{python}
+#| label: shap-calculo
+import interpretacion_shap as sh
+muestra = sh.muestra_test(test)
+modelo_final = ajustados["LightGBM (log)"]
+valores, Xt, valor_base = sh.shap_lgbm(modelo_final, muestra[variables_finales])
+print(f"Diferencia máxima entre la predicción y valor base + suma de SHAP: "
+      f"{sh.comprobar_aditividad(modelo_final, muestra[variables_finales], valores, valor_base):.1e}")
 ```
 
+## Importancia global
+
+```{python}
+#| label: fig-shap-importancia
+#| fig-cap: "Importancia global de las variables según SHAP (LightGBM)"
+importancia = sh.importancia_global(valores)
+sh.grafico_importancia(importancia)
+importancia.head(10)
+```
+
+```{python}
+#| label: fig-shap-comparacion
+#| fig-cap: "Importancia global en LightGBM y en el modelo lineal"
+valores_ridge = sh.shap_ridge(ajustados["Ridge (log)"], train[variables_finales],
+                              muestra[variables_finales], variables_finales)
+comparacion = sh.comparar_importancias(valores, valores_ridge)
+sh.grafico_comparacion(comparacion)
+comparacion
+```
+
+La duración de la estancia domina: `DIAS_PERM` concentra el 60 % de la importancia total, con un efecto típico de ×2,65 sobre el costo esperado. Le siguen, con alrededor de 7 % cada una, el procedimiento realizado (`PROC_REA`), el establecimiento (`CNES`) y el procedimiento solicitado (`PROC_SOLIC`), y luego la población del municipio del hospital (4 %), la especialidad de la cama (3 %), la unidad federativa (2,4 %) y la naturaleza jurídica del hospital (2 %). El cuadro clínico y el desenlace pesan cerca de 1 % cada uno. El modelo lineal coincide en lo esencial: `DIAS_PERM` tiene casi la misma importancia (0,96 frente a 0,98) y el procedimiento y el establecimiento siguen entre las más influyentes. Se diferencian en que el modelo lineal da más peso a las variables territoriales y del tipo de hospital, como la población del municipio (0,20 frente a 0,07), la unidad federativa y la especialidad, probablemente porque no capta interacciones y usa esas variables para aproximar diferencias entre hospitales que LightGBM absorbe en `CNES`.
+
+## Efecto de cada variable
+
+```{python}
+#| label: fig-shap-beeswarm
+#| fig-cap: "Beeswarm de SHAP: cada punto es una internación"
+sh.grafico_beeswarm(valores, Xt)
+```
+
+```{python}
+#| label: fig-shap-dependencia-dias
+#| fig-cap: "Efecto de los días de permanencia sobre el costo"
+sh.grafico_dependencia(valores, Xt, "DIAS_PERM", escala_log=True)
+```
+
+```{python}
+#| label: fig-shap-dependencia-espec
+#| fig-cap: "Efecto de la especialidad de la cama sobre el costo"
+sh.grafico_dependencia(valores, Xt, "ESPEC")
+```
+
+En el beeswarm, cada punto es una internación y el color indica el valor de la variable (en las categóricas, el color ordena los niveles según cuánto suben el costo). Los días de permanencia producen la mayor dispersión: las estancias largas (rojo) empujan la predicción hasta 3 unidades de log hacia arriba, es decir, multiplican el costo esperado por más de 20, y las muy cortas (azul) la bajan hasta 2 unidades, a una séptima parte. El procedimiento realizado y el establecimiento tienen colas hacia abajo largas: algunos procedimientos y hospitales se asocian con internaciones mucho más baratas que el promedio. El desenlace casi no mueve la mayoría de las predicciones, pero un grupo pequeño de internaciones con cierto desenlace se encarece hasta en ×2,4. Las demás variables quedan concentradas alrededor de cero.
+
+El gráfico de dependencia de los días de permanencia (eje horizontal en escala logarítmica) muestra que las estancias de menos de unos diez días tienen un costo menor al promedio y que, a partir de ahí, el efecto crece de forma sostenida: cerca de ×3 a los 30 días, ×9 a los 100 y alrededor de ×25 en las estancias de más de 200 días. En escala natural ese crecimiento es aproximadamente proporcional a los días, lo que coincide con un pago por diaria: cada día adicional suma un monto parecido al costo.
+
+En la especialidad de la cama, una vez se conocen los días, las diferencias son pequeñas: las camas de especialidades poco frecuentes (agrupadas como "Rara") y las de psiquiatría elevan el costo cerca de 6 % y 3 %, y las de clínica y pediatría lo reducen cerca de 6 % y 7 %. Esto contrasta con el análisis descriptivo, donde la mediana de psiquiatría era unas siete veces la de clínica médica: la mayor parte de esa diferencia se explica porque las internaciones psiquiátricas duran más, no por la especialidad en sí.
+
+## Dos internaciones
+
+```{python}
+#| label: shap-casos
+casos = sh.elegir_casos(muestra, predicciones["LightGBM (log)"], todos=test)
+pd_casos = [sh.resumen_caso(casos[k], test, predicciones["LightGBM (log)"], valor_base) for k in ("alto", "bajo")]
+import pandas as pd
+pd.DataFrame(pd_casos, index=["costo alto", "costo bajo"])
+```
+
+```{python}
+#| label: fig-shap-caso-alto
+#| fig-cap: "Explicación de una internación de costo alto"
+tabla_alto = sh.tabla_caso(valores, Xt, casos["alto"])
+sh.grafico_caso(tabla_alto, "Internación de costo alto")
+tabla_alto
+```
+
+```{python}
+#| label: fig-shap-caso-bajo
+#| fig-cap: "Explicación de una internación de costo bajo"
+tabla_bajo = sh.tabla_caso(valores, Xt, casos["bajo"])
+sh.grafico_caso(tabla_bajo, "Internación de costo bajo")
+tabla_bajo
+```
+
+Las dos internaciones se eligieron entre las de la muestra con costo observado sobre el percentil 99 y bajo el percentil 10 del conjunto de prueba, tomando en cada grupo la mejor predicha, para que la explicación corresponda a casos que el modelo entiende y no a errores.
+
+La internación de costo alto (R$ 8.120 observados y 8.118 predichos) tuvo 116 días de estancia, que por sí solos multiplican por 10,4 el costo esperado (el valor base del modelo es R$ 574). El procedimiento solicitado y el realizado añaden ×1,18 y ×1,06, y las demás variables casi no mueven la predicción. La de costo bajo (R$ 47 observados y predichos) fue una internación de menos de un día (`DIAS_PERM` = 0) en cama clínica: la estancia reduce el costo esperado a ×0,19, el procedimiento y el establecimiento a ×0,73 y ×0,74, y la especialidad a ×0,89. En ambos casos la explicación es la misma: el costo lo fija sobre todo la duración, y el procedimiento y el hospital lo ajustan.
+
+## ¿Tienen sentido las variables influyentes?
+
+Sí, y sobre todo en lo administrativo. La estancia encabeza porque el SUS reconoce buena parte de la internación por diaria y porque una estancia más larga consume más recursos (cama, personal, medicamentos); es un resultado esperable y la razón por la que su inclusión se discutió como posible proxy. El procedimiento realizado y el solicitado llevan asociada la tarifa de la tabla de procedimientos del SUS (SIGTAP), de modo que su influencia refleja en parte cómo se paga. El establecimiento y la población de su municipio recogen diferencias entre hospitales (contratos, complejidad, tipo de gestión) y entre ciudades, y la especialidad de la cama distingue camas psiquiátricas de clínicas, con tarifas diarias distintas. En cambio, las variables del paciente y del cuadro clínico (sustancia, cuadro, edad, sexo) pesan poco: el cuadro probablemente actúa a través de la estancia y del procedimiento, con más gravedad y más días, y no de forma independiente. El modelo describe entonces, sobre todo, cómo se paga una internación en el SUS, más que qué características del paciente la encarecen.
+
+Nada de esto es causal. Los SHAP muestran cómo usa el modelo cada variable, no qué pasaría si se interviniera sobre ella: una estancia larga puede ser consecuencia de la gravedad del caso o de dificultades para el egreso, y las diferencias entre hospitales pueden deberse al tipo de casos que atienden y no a su eficiencia.
+
 # Conclusiones, limitaciones y trabajos futuros
+
+## Conclusiones
+
+**¿Qué tan bien se logró predecir el costo?** El mejor modelo (LightGBM) estima el costo de una internación con un WAPE de 8,95 % en el conjunto de prueba, por debajo de la meta de 15 %, y el modelo lineal con 12,55 %, sin usar ninguna variable que contenga el costo. La precisión depende de conocer la duración de la estancia: con solo lo que se sabe al ingreso, el error es de alrededor de 50 %. El resultado responde entonces las dos partes de la pregunta de forma distinta. Qué encarece la internación queda claro: la duración, el procedimiento y el hospital. Anticipar el costo con precisión es posible en cuanto se conoce o se estima la duración: el modelo permite calcular el costo esperado de una estancia de cierta duración en cierto hospital y procedimiento, proyectar el gasto de las internaciones en curso según los días que lleven y comparar el valor facturado de las ya cerradas con el esperado para detectar cobros atípicos.
+
+**¿Qué variables explican en mayor medida el costo?** La duración de la estancia domina: concentra el 60 % de la importancia SHAP. Le siguen el procedimiento realizado, el establecimiento y el procedimiento solicitado (alrededor de 7 % cada uno), la población del municipio del hospital (4 %) y la especialidad de la cama (3 %). Las características del paciente y el cuadro clínico aportan poco una vez se conocen la estancia y el procedimiento, de modo que el modelo refleja sobre todo cómo se paga una internación en el SUS. Todo esto describe asociaciones en los datos, no efectos causales.
+
+**¿Qué tan confiable es el modelo con datos nuevos?** El desempeño en el conjunto de prueba coincide con el de la validación cruzada (diferencias de centésimas de punto), lo que indica que no hay sobreajuste a la partición de entrenamiento. La confiabilidad es menor en los extremos: el WAPE sube a cerca de 27 % en el 1 % de internaciones más costosas, que concentran casi una cuarta parte del error absoluto, y a cerca de 19 % en la mitad más barata. El costo total se subestima entre 4 % y 7 % porque el modelo estima la mediana del costo.
+
+**¿Qué decisiones se tomaron sobre las variables proxy y cómo afectaron el desempeño?** Se eliminaron los montos que componen el costo (`VAL_SH`, `VAL_SP`, y los demás componentes) y `US_TOT`, que es el mismo valor en dólares. Se conservó `DIAS_PERM`, que no contiene ni expresa el costo en otra unidad, sino que es un determinante de él, aunque el SUS paga buena parte de la internación por diaria. Su efecto sobre el desempeño es enorme: lleva el WAPE de cerca de 47 % a cerca de 9 %. Esto es una limitación y no un hallazgo menor: la meta de error se cumple porque se conoce la duración, que al igual que el costo se conoce al alta. Las otras medidas de estancia y UTI facturadas (`QT_DIARIAS`, `UTI_MES_TO` y similares) se evaluaron en un escenario aparte; reducen el WAPE a cerca de 5,5 %, pero provienen de los mismos registros de facturación y repiten la información de la estancia, por lo que no se incorporaron al modelo final.
+
+## Limitaciones
+
+- **Población.** Solo se modelan internaciones pagadas por AIH con costo positivo. La especialidad "salud mental (clínico)" se registra con costo cero en su totalidad (24.212 internaciones, 14,6 % de las completas), de modo que su costo no se observa y el modelo no es válido para ella. Se excluyeron además las internaciones cortadas al inicio o abiertas al final del periodo, por lo que las estancias muy largas están subrepresentadas.
+- **Periodo.** Son dos años de internaciones y los valores no se ajustan por inflación ni por cambios de tarifa; el año de ingreso casi no explica el costo, pero el modelo no se evaluó con años posteriores.
+- **Costo registrado.** `VAL_TOT` es el valor facturado al SUS según tarifas, no el costo económico de atender al paciente.
+- **Partición.** La partición es aleatoria, por lo que los mismos hospitales aparecen en entrenamiento y prueba. El desempeño en un hospital nuevo podría ser peor.
+- **Variables.** Las categorías raras se agrupan, el cuadro clínico no tiene cuarto carácter en 3,8 % de las internaciones y la categoría F19 (múltiples drogas) mezcla sustancias.
+- **Total estimado.** El modelo predice el costo típico (la mediana) de cada internación. Para estimar costos individuales y su error es lo adecuado, pero al sumar muchas internaciones el total queda por debajo del real en cerca de 4 %, de modo que para presupuestar conviene aplicar la corrección descrita en los trabajos futuros.
+- **Momento de uso.** La precisión exigida se alcanza conociendo los días de permanencia, que se definen durante la internación. El modelo sirve para internaciones en curso o cerradas, o para escenarios de duración; al ingreso, sin estimar la duración, su error es mucho mayor.
+- **Asociación, no causa.** Las relaciones encontradas son asociaciones; no indican qué pasaría si se cambiara una variable.
+
+## Trabajos futuros
+
+- Corregir el sesgo del total para presupuestar: multiplicar las predicciones por la razón entre el costo total observado y el predicho en entrenamiento (cerca de 1,04 según la validación cruzada), de modo que estimen la media y no la mediana.
+- Construir un modelo en dos etapas para usar al ingreso: predecir primero la duración de la estancia con lo que se conoce al ingreso y luego el costo con esa duración estimada.
+- Incorporar las características del hospital del CNES (camas, camas de UCI y tipo de establecimiento), que podrían explicar parte de la diferencia entre establecimientos que hoy recoge `CNES` como identificador.
+- Evaluar con una partición agrupada por hospital, para medir el desempeño en hospitales que el modelo no vio.
+- Probar una versión más parsimoniosa del modelo, sin las variables cuya permutación no cambia el error (sexo, raza, grupo de edad, entre otras), que sería más fácil de mantener sin perder precisión.
+- Estudiar el costo de la especialidad de salud mental clínica con otra fuente que sí lo registre.
+
+## Respuesta a la gerente financiera
+
+Lo que más encarece una internación por consumo de sustancias es cuánto dura: el costo crece casi en proporción a los días, de modo que una estancia de un mes cuesta unas tres veces lo típico y una de tres meses unas nueve veces. Después pesan el procedimiento que se realiza y el hospital que atiende, y mucho menos el tipo de sustancia, la edad o el sexo del paciente. Conociendo la duración, el hospital y el procedimiento, el modelo estima el costo de cada internación con un error cercano al 9 %, así que sirve para proyectar el gasto de las internaciones en curso, revisar si lo facturado en las ya cerradas está en lo esperado y simular escenarios de duración; para el presupuesto agregado hay que ajustar el total hacia arriba cerca de un 4 %. Lo que no permite es adivinar el costo el día del ingreso sin una estimación de cuánto durará la estancia, y no incluye la cama de salud mental clínica, cuyo costo no queda registrado. Si se busca contener el gasto, la palanca principal es la duración de la estancia, aunque antes de intervenir habría que estudiar qué la alarga, porque estos datos muestran asociaciones y no causas.

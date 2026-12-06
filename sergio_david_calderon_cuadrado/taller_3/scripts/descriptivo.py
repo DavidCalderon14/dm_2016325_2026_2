@@ -263,3 +263,26 @@ def grafico_asociacion(tabla, n=25):
               title="Se conoce", frameon=False, loc="lower right")
     plt.tight_layout()
     plt.show()
+
+
+def costo_por_anio(base, min_n=1000):
+    """
+    Costo por año de ingreso y comparación entre el primer y el último año con al menos `min_n`
+    internaciones. Con muchas internaciones el valor p de Mann–Whitney es casi siempre ≈ 0,
+    por eso se agrega la probabilidad de superioridad (0,5 = sin diferencia) y la diferencia
+    relativa de medianas.
+    """
+    t = base.groupby("ANO_INTER")["VAL_TOT"].agg(
+        n="size", media="mean", mediana="median", p75=lambda s: s.quantile(0.75)).round(1)
+    anios = list(t.index[t["n"] >= min_n])
+    a, b = anios[0], anios[-1]
+    x = base.loc[base["ANO_INTER"] == a, "VAL_TOT"]
+    y = base.loc[base["ANO_INTER"] == b, "VAL_TOT"]
+    u, p = stats.mannwhitneyu(y, x)
+    comparacion = pd.Series({
+        "años comparados": f"{a} y {b}",
+        f"diferencia de medianas ({b} frente a {a}, %)": round(100 * (y.median() / x.median() - 1), 1),
+        f"probabilidad de que un costo de {b} supere a uno de {a}": round(u / (len(x) * len(y)), 3),
+        "valor p (Mann–Whitney)": float(f"{p:.3g}"),
+    }, name="valor")
+    return t, comparacion
