@@ -4,15 +4,19 @@ raiz <- if (file.exists("../../texto.R")) "../.." else "."
 source(file.path(raiz, "texto.R"), encoding = "UTF-8")
 
 test_that("la normalizacion quita HTML, tildes y mayusculas y deja las unidades juntas", {
-  x <- "<p>CREMA &Aacute;spera L'Oréal <b>1,5 L</b></p>"
-  expect_equal(normalizar_texto(x), "crema aspera loreal 1500ml")
+  x <- "<p>LOCI&Oacute;N Lubriderm <b>1,5 L</b></p>"
+  expect_equal(normalizar_texto(x), "locion lubriderm 1500ml")
   # dos escrituras del mismo anuncio quedan iguales
-  expect_equal(normalizar_texto("Shampoo Pantene PRO-V 400ML"),
-               normalizar_texto("shampoo  pantene pro v x 400 ml"))
+  expect_equal(normalizar_texto("Crema NIVEA Soft 200ML"),
+               normalizar_texto("crema  nivea soft x 200 ml"))
+  # el apostrofe dentro de una marca no la parte en dos palabras
+  expect_equal(normalizar_texto("Johnson's Baby"), "johnsons baby")
   # los emojis desaparecen
   expect_equal(normalizar_texto("Crema \U0001F600 hidratante"), "crema hidratante")
   # la lista de stopwords no quita las palabras que cambian el producto
   expect_equal(t_stopwords("crema sin fragancia para el bebe"), "crema sin fragancia para bebe")
+  # el acento agudo usado como apostrofe (Palmer\u00b4s) no parte la marca ni se pierde
+  expect_equal(normalizar_texto("Crema Palmer\u00b4s Masaje X125G."), "crema palmers masaje 125g")
   # un NA no rompe nada
   expect_equal(normalizar_texto(NA_character_), "")
 })
@@ -26,17 +30,22 @@ test_that("el contenido de un paquete multiple se multiplica y se normaliza a ml
   expect_equal(p$cantidad_total, c(600, 800, 1500, 1000, 30, 400, 600))
   expect_equal(p$medida, c("ml", "g", "ml", "ml", "unidad", "ml", "ml"))
   expect_equal(p$unidades, c(3, 2, 1, 1, 1, 1, 3))
+  # el factor solar y el pH NO son unidades de paquete; las onzas se pasan a mL
+  p <- parsear_contenido(c("Crema Corporal Lubriderm UV15 x 200 ml", "CREMA CORPORAL LUBRIDERM FPS 15 FRASCO X 200 ML",
+                           "Crema Intensiva Corporal Eucerin Ph5 x 450 ml", "Crema Corporal Bodycology 8Oz"))
+  expect_equal(p$cantidad_total, c(200, 200, 450, 237)); expect_equal(p$unidades, c(1, 1, 1, 1))
+  expect_equal(normalizar_texto("Lubriderm UV15 x 200 ml"), "lubriderm uv15 200ml")
   # sin cantidad en el texto no se inventa: queda NA
   p <- parsear_contenido(c("Crema hidratante piel seca", NA))
   expect_true(all(is.na(p$cantidad_total)) && all(is.na(p$medida)))
 })
 
 test_that("las escrituras de una misma marca se unifican y marcas distintas no se mezclan", {
-  g <- construir_gazetteer_marcas(c("L'Oréal", "LOREAL", "loreal paris", "Nivea", "NIVEA",
-                                    "Lubriderm", "Eucerin", "Eucerin", NA, ""))
-  u <- unificar_marcas(c("LOREAL", "L'Oréal Paris", "Nivea", "Lubriderm"), g)
+  g <- construir_gazetteer_marcas(c("Johnson's", "JOHNSONS", "johnsons baby", "Nivea", "NIVEA",
+                                    "Lubriderm", "Isdin", "Isdin", NA, ""))
+  u <- unificar_marcas(c("JOHNSONS", "Johnson's Baby", "Nivea", "Lubriderm"), g)
   expect_equal(u[1], u[2])
-  expect_equal(length(unique(u)), 3)          # loreal, nivea, lubriderm
+  expect_equal(length(unique(u)), 3)          # johnsons, nivea, lubriderm
   expect_true(is.na(unificar_marcas("Otra marca", g)))
   # la marca se encuentra dentro del texto del anuncio
   txt <- normalizar_texto(c("Crema NIVEA soft 200 ml", "Locion corporal sin marca conocida"))

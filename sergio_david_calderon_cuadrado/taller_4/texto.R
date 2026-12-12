@@ -30,11 +30,14 @@ STOPWORDS_ES <- c("de", "del", "la", "las", "el", "los", "lo", "y", "e", "o", "u
 # Palabras que describen la categoria entera y no distinguen un producto de
 # otro. Se quitan SOLO al calcular la variante (no del texto que se busca).
 PALABRAS_GENERICAS <- c("crema", "cremas", "corporal", "corporales", "locion",
-                        "hidratante", "humectante", "cuerpo", "body", "lotion")
+                        "hidratante", "humectante", "cuerpo", "body", "lotion",
+                        # envases: describen el recipiente, no el producto
+                        "frasco", "tubo", "caja", "pote", "botella", "dispensador", "tarro")
 
-# Sinonimos y abreviaturas. Es opcional (normalizar_texto(sinonimos = TRUE)).
+# Sinonimos y abreviaturas. Es opcional (normalizar_texto(sinonimos = TRUE)) y
+# es solo un PUNTO DE PARTIDA: se ajusta con el vocabulario real de las cremas
+# del corpus (ver el perfil), no con los ejemplos del enunciado.
 SINONIMOS_ES <- c(
-  "\\bshampoo\\b"          = "champu",
   "\\bbloqueador(es)? solar(es)?\\b" = "protector solar",
   "\\bbloqueador(es)?\\b"  = "protector solar",
   "\\b(tabs?|tabletas)\\b" = "tableta",
@@ -54,7 +57,10 @@ SINONIMOS_ES <- c(
 # Piezas de expresiones regulares para numeros y unidades.
 # Numero: "1.000", "1,5", "946", "0,5". Unidad: ml, cc, l, lt, g, gr, kg y variantes.
 .RX_NUM  <- "(?:\\d{1,3}(?:[.,]\\d{3})+|\\d+(?:[.,]\\d+)?)"
-.RX_UNI  <- "(?:mililitros?|ml|cc|litros?|lts?|l|gramos?|grs?|g|kilos?|kgs?)(?![a-z0-9])"
+.RX_UNI  <- "(?:mililitros?|ml|cc|litros?|lts?|l|gramos?|grs?|g|kilos?|kgs?|(?:fl\\.?\\s*)?(?:oz|onzas?))(?![a-z0-9])"
+# Numeros que NO son cantidades de paquete: factor solar (FPS 15, UV15), pH (Ph5), etc.
+.RX_NO_PACK <- "(?<!fps\\s)(?<!spf\\s)(?<!uv\\s)(?<!ph\\s)(?<!pf\\s)"
+.RX_CONTENEDORES_PL <- "(?:unidades|unds?|uds?|pzas?|piezas?|packs?|cajas|frascos|tubos|paquetes)"
 .RX_CONT <- "(?:tabletas?|tabs?|capsulas?|caps|comprimidos?|grageas?|sobres?|ampollas?|parches?|toallitas?|unidades|unidad|unds?|uds?)(?![a-z])"
 
 # ---- 1. Utilidades y limpieza -------------------------------------------
@@ -93,6 +99,7 @@ quitar_html <- function(x) {
 limpiar_texto_plano <- function(x) {
   x <- quitar_html(x)
   x <- stringi::stri_replace_all_regex(x, "[\\p{So}\\p{Cs}\\x{FE0F}\\x{200D}\\x{20E3}]", " ")
+  x <- stringi::stri_replace_all_regex(x, "[\u00b4\u2018\u2019\u02bc`]", "'")   # Palmer\u00b4s -> Palmer's
   x <- stringi::stri_trans_nfkc(x)
   x <- stringi::stri_replace_all_regex(x, "[\\p{Cc}\\p{Cf}]", " ")
   .squish(x)
@@ -116,29 +123,33 @@ t_tildes <- function(x) stringi::stri_trans_general(x, "Latin-ASCII")
   n <- ifelse(miles, stringi::stri_replace_all_regex(num, "[.,]", ""),
               stringi::stri_replace_all_fixed(num, ",", "."))
   n <- suppressWarnings(as.numeric(n))
+  uni <- gsub("[ .]", "", uni)
+  onza  <- uni %in% c("oz", "floz", "onza", "onzas")
   litro <- uni %in% c("l", "lt", "lts", "litro", "litros")
   kilo  <- uni %in% c("kg", "kgs", "kilo", "kilos")
-  mililitro <- uni %in% c("ml", "cc", "mililitro", "mililitros") | litro
-  data.frame(valor = n * ifelse(litro | kilo, 1000, 1),
+  mililitro <- uni %in% c("ml", "cc", "mililitro", "mililitros") | litro | onza
+  # Supuesto: una onza (oz) es onza LIQUIDA (29,5735 mL); se redondea a mL enteros.
+  data.frame(valor = ifelse(onza, round(n * 29.5735), n * ifelse(litro | kilo, 1000, 1)),
              medida = ifelse(mililitro, "ml", "g"), stringsAsFactors = FALSE)
 }
 
 .token_medida <- function(num, uni) {
   v <- .valor_base(num, uni)
-  paste0(format(round(v$valor, 2), scientific = FALSE, trim = TRUE, drop0trailing = TRUE), v$medida)
+  # el punto decimal se escribe "p" para que la puntuacion no parta el token (2.5 ml -> 2p5ml)
+  paste0(gsub(".", "p", format(round(v$valor, 2), scientific = FALSE, trim = TRUE, drop0trailing = TRUE), fixed = TRUE), v$medida)
 }
 
 t_unidades <- function(x) {
   nm <- paste0("(", .RX_NUM, ")\\s*(", .RX_UNI, ")")
-  sin_fps <- "(?<!fps\\s)(?<!spf\\s)(?<!fps)(?<!spf)"
-  # 3 x 200 ml  (no confundir con "FPS 15 x 400 ml")
-  x <- .reemplazar_fun(x, paste0(sin_fps, "(?<![\\d.,])(\\d{1,2})\\s*x\\s*", nm),
+  sin_fps <- .RX_NO_PACK
+  # 3 x 200 ml  (no confundir con "FPS 15 x 400 ml", "UV15 x 200 ml" ni "Ph5 x 450 ml")
+  x <- .reemplazar_fun(x, paste0(sin_fps, "(?<![a-z\\d.,])(\\d{1,2})\\s*x\\s*", nm),
                        function(m) paste0("x", m[, 2], " ", .token_medida(m[, 3], m[, 4])))
   # x 3 de 200 g ; x 3 und de 200 g
   x <- .reemplazar_fun(x, paste0("\\bx\\s*(\\d{1,2})\\s*(?:unidades|unds?|uds?)?\\s*de\\s*", nm),
                        function(m) paste0("x", m[, 2], " ", .token_medida(m[, 3], m[, 4])))
-  # 2 unidades de 400 g ; 2 cajas de 30 g
-  x <- .reemplazar_fun(x, paste0("(?<![\\d.,])(\\d{1,2})\\s*(?:unidades|unds?|uds?|pzas?|piezas?|packs?|cajas?|frascos?|tubos?)\\s*(?:de|x)\\s*", nm),
+  # 2 unidades de 400 g ; 2 cajas de 30 g (los contenedores solo en plural: "FPS 15 FRASCO X 200 ML" no es un paquete)
+  x <- .reemplazar_fun(x, paste0(.RX_NO_PACK, "(?<![a-z\\d.,])(\\d{1,2})\\s*", .RX_CONTENEDORES_PL, "\\s*(?:de|x)\\s*", nm),
                        function(m) paste0("x", m[, 2], " ", .token_medida(m[, 3], m[, 4])))
   # x 400 ml -> 400ml ; 400 ml -> 400ml
   x <- .reemplazar_fun(x, paste0("(?:\\bx\\s*)?(?<![\\d.,])", nm),
@@ -153,7 +164,7 @@ t_unidades <- function(x) {
   x
 }
 
-# Puntuacion: los apostrofes dentro de una palabra se eliminan (L'Oreal -> loreal)
+# Puntuacion: los apostrofes dentro de una palabra se eliminan (Johnson's -> johnsons)
 # y el resto de simbolos pasa a espacio. Se conservan letras y digitos.
 t_puntuacion <- function(x) {
   x <- stringi::stri_replace_all_regex(x, "(?<=[a-z])['`´’](?=[a-z])", "")
@@ -212,7 +223,7 @@ tokenizar <- function(x) {
     stringsAsFactors = FALSE)
   if (is.na(t) || !nzchar(t)) return(res(NA_real_, NA_character_, NA_real_, NA_character_, 0L))
   nm <- paste0("(", .RX_NUM, ")\\s*(", .RX_UNI, ")")
-  sin_fps <- "(?<!fps\\s)(?<!spf\\s)(?<!fps)(?<!spf)"
+  sin_fps <- .RX_NO_PACK
   todas <- stringi::stri_match_all_regex(t, paste0("(?<![\\d.,])", nm))[[1]]
   nmed <- 0L
   if (!is.na(todas[1, 1])) {
@@ -220,13 +231,13 @@ tokenizar <- function(x) {
     nmed <- nrow(unique(v))
   }
   # (1) 3 x 200 ml
-  m <- stringi::stri_match_first_regex(t, paste0(sin_fps, "(?<![\\d.,])(\\d{1,2})\\s*x\\s*", nm))
+  m <- stringi::stri_match_first_regex(t, paste0(sin_fps, "(?<![a-z\\d.,])(\\d{1,2})\\s*x\\s*", nm))
   if (!is.na(m[1, 1])) { v <- .valor_base(m[3], m[4]); return(res(v$valor, v$medida, as.numeric(m[2]), "n_x_medida", nmed)) }
   # (2) pack x 3 de 200 g
   m <- stringi::stri_match_first_regex(t, paste0("\\bx\\s*(\\d{1,2})\\s*(?:unidades|unds?|uds?)?\\s*de\\s*", nm))
   if (!is.na(m[1, 1])) { v <- .valor_base(m[3], m[4]); return(res(v$valor, v$medida, as.numeric(m[2]), "pack_x_n_de_medida", nmed)) }
   # (3) 2 unidades de 400 g
-  m <- stringi::stri_match_first_regex(t, paste0("(?<![\\d.,])(\\d{1,2})\\s*(?:unidades|unds?|uds?|pzas?|piezas?|packs?|cajas?|frascos?|tubos?)\\s*(?:de|x)\\s*", nm))
+  m <- stringi::stri_match_first_regex(t, paste0(.RX_NO_PACK, "(?<![a-z\\d.,])(\\d{1,2})\\s*", .RX_CONTENEDORES_PL, "\\s*(?:de|x)\\s*", nm))
   if (!is.na(m[1, 1])) { v <- .valor_base(m[3], m[4]); return(res(v$valor, v$medida, as.numeric(m[2]), "n_unidades_de_medida", nmed)) }
   # (4) una medida simple; el numero de unidades puede venir aparte ("x3", "3 unidades")
   if (!is.na(todas[1, 1])) {
@@ -262,7 +273,7 @@ parsear_contenido <- function(x) {
 .lev <- function(a, b) as.numeric(utils::adist(a, b))
 
 # ¿Los tokens de `corto` son el comienzo de los tokens de `largo`?
-# ("loreal" y "loreal paris")
+# ("johnsons" y "johnsons baby")
 .es_prefijo_tokens <- function(a, b) {
   ta <- strsplit(a, " ", fixed = TRUE)[[1]]; tb <- strsplit(b, " ", fixed = TRUE)[[1]]
   n <- min(length(ta), length(tb))
@@ -272,10 +283,12 @@ parsear_contenido <- function(x) {
 # Construye el gazetteer desde las marcas que aparecen en el corpus.
 # Dos escrituras se unifican si su distancia de Levenshtein normalizada
 # (distancia / largo de la mas larga) es <= `umbral`, o si una es el comienzo
-# de la otra ("loreal" / "loreal paris"). La canonica es la mas frecuente.
+# de la otra ("johnsons" / "johnsons baby"). La canonica es la mas frecuente.
+# `adicionales` suma marcas verificadas manualmente porque el anuncio no
+# trae el campo de marca (se escriben tal como aparecen en los nombres).
 # Devuelve una fila por escritura: alias, canonica, n, distancia, regla.
-construir_gazetteer_marcas <- function(marcas, umbral = 0.2, min_largo = 4) {
-  norm <- .norm_marca(marcas)
+construir_gazetteer_marcas <- function(marcas, umbral = 0.2, min_largo = 4, adicionales = character(0)) {
+  norm <- .norm_marca(c(marcas, adicionales))
   tab <- sort(table(norm[nzchar(norm)]), decreasing = TRUE)
   alias <- names(tab); n <- as.integer(tab)
   canon <- character(0)
@@ -297,6 +310,13 @@ construir_gazetteer_marcas <- function(marcas, umbral = 0.2, min_largo = 4) {
   }
   data.frame(alias = alias, canonica = asign, n = n, distancia = round(dist, 3),
              regla = regla, stringsAsFactors = FALSE)
+}
+
+# Lee las marcas verificadas manualmente (una por linea) para completar el gazetteer.
+leer_marcas_adicionales <- function(ruta = "revision/marcas_adicionales.txt") {
+  if (!file.exists(ruta)) return(character(0))
+  x <- trimws(readLines(ruta, encoding = "UTF-8", warn = FALSE))
+  x[nzchar(x) & !startsWith(x, "#")]
 }
 
 # Lleva cualquier escritura de una marca a su forma canonica (NA si no esta).
@@ -494,14 +514,14 @@ imprimir_perfil <- function(p) {
     cat("\n== Excluidos del corpus (no son anuncios) ==\nAgotados sin precio ni SKU:", p$excluidos$agotados$n,
         "\nObservaciones rechazadas por regla:\n"); print(p$excluidos$rechazos, row.names = FALSE)
   }
-  cat("\nTextos con 'oz' (no se convierte a mL ni g):", p$tiene_oz, "\n")
+  cat("\nTextos con onzas (convertidas a mL, 1 oz = 29,5735 mL):", p$tiene_oz, "\n")
   invisible(p)
 }
 
 # Hoja para revisar a mano (CSV). Incluye los anuncios de los productos
 # comparables (8 productos x 3 comercios) y una muestra aleatoria reproducible
 # de anuncios que NO son comparables. Las columnas ref_* van VACIAS: las llena
-# el estudiante leyendo el anuncio; `sugerencia_catalogo` es solo una ayuda
+# manualmente leyendo el anuncio; `sugerencia_catalogo` es solo una ayuda
 # (la presentacion que el catalogo del Taller 1 asigna a los comparables).
 # Marcar revisado = 1 en cada fila terminada.
 crear_hoja_referencia <- function(con, docs, n_aleatorios = 30, semilla = 4242) {
@@ -540,23 +560,33 @@ evaluar_atributos <- function(pred, ref, docs = NULL, umbral_variante = 0.7) {
   ru <- ifelse(vacio(m$ref_unidades), ifelse(vacio(m$ref_cantidad_unidad), NA, 1), suppressWarnings(as.numeric(m$ref_unidades)))
   rc <- suppressWarnings(as.numeric(m$ref_cantidad_unidad))
   rt <- rc * ru
+  # la hoja se escribe a mano: "gr", "cc", "und" se llevan a g, ml, unidad (formato, no cambia el contenido)
   rmed <- ifelse(vacio(m$ref_medida), NA_character_, tolower(trimws(m$ref_medida)))
+  rmed <- ifelse(rmed %in% c("gr", "grs", "gramos", "gramo"), "g",
+                 ifelse(rmed %in% c("cc", "mililitros", "mililitro", "mls"), "ml",
+                        ifelse(rmed %in% c("und", "unds", "unidades", "uds"), "unidad", rmed)))
   ok_cont <- (is.na(rt) & is.na(m$cantidad_total)) |
     (!is.na(rt) & !is.na(m$cantidad_total) & !is.na(rmed) & rmed == m$medida &
        abs(rt - m$cantidad_total) <= 0.005 * rt)
   ok_unid <- (is.na(ru) & is.na(m$unidades)) | (!is.na(ru) & !is.na(m$unidades) & ru == m$unidades)
   # variante: coincidencia de conjuntos de palabras (Jaccard)
   jac <- mapply(function(a, b) {
-    ta <- tokenizar(normalizar_texto(a))[[1]]; tb <- tokenizar(normalizar_texto(b))[[1]]
+    pegar <- function(z) gsub("\\b(fps|spf|uv|ph)\\s+(\\d)", "\\1\\2", normalizar_texto(z))   # "FPS 15" = "FPS15"
+    ta <- tokenizar(pegar(a))[[1]]; tb <- tokenizar(pegar(b))[[1]]
     ta <- setdiff(ta, STOPWORDS_ES); tb <- setdiff(tb, STOPWORDS_ES)
     if (length(ta) == 0 && length(tb) == 0) return(1)
     length(intersect(ta, tb)) / length(union(ta, tb))
   }, ifelse(vacio(m$ref_variante), "", m$ref_variante), ifelse(vacio(m$variante), "", m$variante), USE.NAMES = FALSE)
   ok_var <- jac >= umbral_variante
+  # La variante solo se evalua donde se reviso: en los comparables (vacio = "sin variante")
+  # o en cualquier fila con ref_variante escrita. En las demas, vacio = "no se reviso".
+  evalua_var <- if ("grupo" %in% names(m)) (m$grupo == "comparable" | !vacio(m$ref_variante)) else rep(TRUE, nrow(m))
+  evalua_var[is.na(evalua_var)] <- FALSE
+  ok_var <- ok_var | !evalua_var
   resumen <- data.frame(
     atributo = c("marca", "contenido_total_y_medida", "unidades_por_paquete", "variante"),
-    n = nrow(m),
-    correctos = c(sum(ok_marca), sum(ok_cont), sum(ok_unid), sum(ok_var)))
+    n = c(nrow(m), nrow(m), nrow(m), sum(evalua_var)),
+    correctos = c(sum(ok_marca), sum(ok_cont), sum(ok_unid), sum(ok_var & evalua_var)))
   resumen$exactitud <- round(resumen$correctos / resumen$n, 3)
   nombre <- if ("nombre_original" %in% names(m)) m$nombre_original else NA_character_
   fila_err <- function(ok, atributo, extraido, referencia) {
@@ -572,5 +602,5 @@ evaluar_atributos <- function(pred, ref, docs = NULL, umbral_variante = 0.7) {
     fila_err(ok_var, "variante", m$variante, m$ref_variante))
   if (is.null(err)) err <- data.frame(id_anuncio = integer(0), atributo = character(0), extraido = character(0),
                                       referencia = character(0), nombre = character(0))
-  list(resumen = resumen, errores = err, jaccard_variante_medio = round(mean(jac), 3))
+  list(resumen = resumen, errores = err, jaccard_variante_medio = round(mean(jac[evalua_var]), 3))
 }

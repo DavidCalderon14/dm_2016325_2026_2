@@ -1,5 +1,5 @@
 # scripts/f1_evaluar_atributos.R --------------------------------------------
-# Evalua la extraccion de atributos contra tu referencia revisada a mano.
+# Evalua la extraccion de atributos contra la referencia revisada manualmente.
 #
 # Donde se ejecuta: consola de R, DESPUES de llenar revision/referencia_atributos.csv
 # (pon revisado = 1 en cada fila terminada; solo esas filas se evaluan):
@@ -15,7 +15,7 @@ con <- DBI::dbConnect(RSQLite::SQLite(), RUTA_BD, flags = RSQLite::SQLITE_RO)
 # (la conexion es de solo lectura; se cierra al final del script)
 
 docs <- documentos_corpus(con)
-gaz  <- construir_gazetteer_marcas(docs$marca_original, umbral = 0.2)
+gaz  <- construir_gazetteer_marcas(docs$marca_original, umbral = 0.2, adicionales = leer_marcas_adicionales())
 atr  <- extraer_atributos(docs, gaz)
 atr$nombre_original <- docs$nombre_original
 

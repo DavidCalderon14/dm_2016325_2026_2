@@ -6,7 +6,7 @@
 #   source("scripts/f1_texto.R", encoding = "UTF-8")
 #
 # SOLO LEE la base (se abre en modo lectura). Lo unico que escribe es
-# revision/referencia_atributos.csv, y solo si no existe (nunca pisa tu trabajo).
+# revision/referencia_atributos.csv, y solo si no existe (no sobrescribe una hoja existente).
 
 source("db.R", encoding = "UTF-8")
 source("texto.R", encoding = "UTF-8")
@@ -36,10 +36,12 @@ for (cm in unique(docs$comercio)) {
 }
 
 # ---- 3. Marcas: gazetteer y unificacion (umbral de Levenshtein 0.2) -------
-gaz <- construir_gazetteer_marcas(docs$marca_original, umbral = 0.2)
+adic <- leer_marcas_adicionales()   # revision/marcas_adicionales.txt (opcional)
+gaz <- construir_gazetteer_marcas(docs$marca_original, umbral = 0.2, adicionales = adic)
+cat("Marcas adicionales leidas de revision/marcas_adicionales.txt:", length(adic), "\n")
 cat("\n== Marcas distintas tras unificar:", length(unique(gaz$canonica)),
     "(escrituras distintas:", nrow(gaz), ") ==\n")
-cat("\nEscrituras unificadas (revisa que ninguna fusion sea un error):\n")
+cat("\nEscrituras unificadas por similitud:\n")
 print(gaz[gaz$regla != "canonica", ], row.names = FALSE)
 cat("\nMarcas canonicas mas frecuentes:\n")
 if (nrow(gaz) > 0) {
@@ -68,7 +70,7 @@ ver <- function(ix, titulo, n = 12) {
 ver(which(is.na(atr$cantidad_total)), "Sin contenido (ml, g o unidad) leido")
 ver(which(atr$n_medidas > 1), "Mas de una medida distinta")
 ver(which(atr$unidades > 1), "Paquetes multiples")
-ver(which(is.na(atr$marca)), "Sin marca")
+ver(which(is.na(atr$marca)), "Anuncios sin marca identificada", n = 60)
 
 cat("\n== 15 ejemplos al azar: texto -> atributos ==\n")
 set.seed(2)
@@ -82,7 +84,7 @@ print(data.frame(id = atr$id_anuncio[ix], texto_norm = substr(atr$texto_norm[ix]
 dir.create("revision", showWarnings = FALSE)
 ruta_hoja <- "revision/referencia_atributos.csv"
 if (file.exists(ruta_hoja)) {
-  cat("\nLa hoja", ruta_hoja, "ya existe: NO se sobrescribe.\n")
+  cat("\nHoja de referencia existente, no se sobrescribe:", ruta_hoja, "\n")
 } else {
   hoja <- crear_hoja_referencia(con, docs)
   utils::write.csv(hoja, ruta_hoja, row.names = FALSE, na = "", fileEncoding = "UTF-8")
@@ -90,4 +92,3 @@ if (file.exists(ruta_hoja)) {
       sum(hoja$grupo == "comparable"), "comparables +", sum(hoja$grupo == "aleatorio"), "aleatorios )\n")
 }
 DBI::dbDisconnect(con)
-cat("\nListo. Pega en el chat lo que imprimio este script.\n")
