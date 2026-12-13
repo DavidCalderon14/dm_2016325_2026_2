@@ -6,7 +6,7 @@
 # escribe nada. La app, el documento (taller_4.qmd) y los scripts lo llaman,
 # asi que ninguna regla de texto se duplica en otro sitio.
 #
-# Dependencias: stringi (y DBI para las funciones que reciben `con`).
+# Dependencias: stringi, Matrix, DBI/RSQLite (funciones que reciben `con`).
 # La distancia de Levenshtein sale de utils::adist(), que viene con R.
 # SnowballC es opcional: solo se usa para medir el efecto del stemming.
 #
@@ -16,8 +16,10 @@
 #   3. Marca: gazetteer construido desde el corpus y unificacion con Levenshtein
 #   4. Variante y extraccion de todos los atributos
 #   5. Perfil del corpus y evaluacion contra una referencia revisada a mano
-# (vectorizacion, busqueda, correccion de consultas y emparejamiento se agregan
-#  en las fases siguientes del taller)
+#   6. Representacion vectorial (TF-IDF, BM25, n-gramas de caracteres)
+#   7. Correccion ortografica de la consulta
+#   8. Busqueda
+#   9. Objetos precalculados (indice y tablas nuevas en la base)
 
 # ---- 0. Constantes -------------------------------------------------------
 
@@ -603,4 +605,239 @@ evaluar_atributos <- function(pred, ref, docs = NULL, umbral_variante = 0.7) {
   if (is.null(err)) err <- data.frame(id_anuncio = integer(0), atributo = character(0), extraido = character(0),
                                       referencia = character(0), nombre = character(0))
   list(resumen = resumen, errores = err, jaccard_variante_medio = round(mean(jac[evalua_var]), 3))
+}
+
+# ---- 6. Representacion vectorial -----------------------------------------
+# Matrices dispersas documento x termino (paquete Matrix). Tres representaciones:
+#   palabras: texto normalizado + sinonimos + stopwords + stemming
+#   bm25:     las mismas palabras con la ponderacion BM25 (k1, b)
+#   char:     n-gramas de caracteres (3 y 4) dentro de cada palabra, sin stemming
+# Los n-gramas de caracteres toleran errores de digitacion y escrituras pegadas
+# ("lubrderm", "humectacion/humectante") a costa de un vocabulario mas grande.
+
+texto_busqueda_palabras <- function(x) normalizar_texto(x, sinonimos = TRUE, stopwords = TRUE, stemming = TRUE)
+texto_busqueda_char     <- function(x) normalizar_texto(x, sinonimos = TRUE, stopwords = TRUE)
+
+.char_ngramas <- function(texto, n = 3:4) {
+  lapply(tokenizar(texto), function(tk) {
+    if (length(tk) == 0) return(character(0))
+    unlist(lapply(paste0(" ", tk, " "), function(w) {
+      L <- nchar(w)
+      unlist(lapply(n[n <= L], function(k) substring(w, 1:(L - k + 1), k:L)))
+    }), use.names = FALSE)
+  })
+}
+
+# Matriz de conteos. Los terminos fuera de `vocab` se descartan.
+.dtm <- function(tokens, vocab) {
+  i <- rep(seq_along(tokens), lengths(tokens))
+  j <- match(unlist(tokens, use.names = FALSE), vocab)
+  ok <- !is.na(j)
+  Matrix::sparseMatrix(i = i[ok], j = j[ok], x = 1, dims = c(length(tokens), length(vocab)),
+                       dimnames = list(NULL, vocab))
+}
+
+.normalizar_filas_l2 <- function(X) {
+  nr <- sqrt(Matrix::rowSums(X^2)); nr[nr == 0] <- 1
+  Matrix::Diagonal(x = 1 / nr) %*% X
+}
+
+.idf_suave <- function(df, N) log((1 + N) / (1 + df)) + 1
+
+# Vocabulario con filtro de frecuencia documental (min_df).
+.vocabulario <- function(tokens, min_df = 1) {
+  df <- table(unlist(lapply(tokens, unique), use.names = FALSE))
+  sort(names(df)[df >= min_df])
+}
+
+.diagnostico_matriz <- function(X, nombre, min_df) {
+  data.frame(representacion = nombre, documentos = nrow(X), terminos = ncol(X), min_df = min_df,
+             no_cero = Matrix::nnzero(X),
+             pct_no_cero = round(100 * Matrix::nnzero(X) / (nrow(X) * ncol(X)), 2),
+             terminos_por_doc = round(Matrix::nnzero(X) / nrow(X), 1))
+}
+
+# Construye el indice de busqueda a partir de textos ya armados (un documento
+# por anuncio). No lee la base: se puede probar con un corpus pequeno.
+construir_indice <- function(ids, textos, marcas_tokens = character(0),
+                             min_df = 1, k1 = 1.2, b = 0.75, n_char = 3:4) {
+  N <- length(ids)
+  # palabras (TF-IDF y BM25 comparten vocabulario)
+  tk_p <- tokenizar(texto_busqueda_palabras(textos))
+  voc_p <- .vocabulario(tk_p, min_df)
+  C <- .dtm(tk_p, voc_p)
+  df_p <- Matrix::colSums(C > 0)
+  idf_p <- .idf_suave(df_p, N)
+  X_tfidf <- .normalizar_filas_l2(C %*% Matrix::Diagonal(x = idf_p))
+  colnames(X_tfidf) <- voc_p
+  # BM25: W[d, t] = idf_t * tf (k1 + 1) / (tf + k1 (1 - b + b dl / avgdl))
+  dl <- Matrix::rowSums(C); avgdl <- mean(dl)
+  idf_bm25 <- log(1 + (N - df_p + 0.5) / (df_p + 0.5))
+  Tm <- methods::as(C, "TsparseMatrix")
+  tf <- Tm@x; di <- Tm@i + 1; tj <- Tm@j + 1
+  w <- idf_bm25[tj] * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl[di] / avgdl))
+  W_bm25 <- Matrix::sparseMatrix(i = di, j = tj, x = w, dims = dim(C), dimnames = list(NULL, voc_p))
+  # n-gramas de caracteres
+  tk_c <- .char_ngramas(texto_busqueda_char(textos), n_char)
+  voc_c <- .vocabulario(tk_c, min_df)
+  Cc <- .dtm(tk_c, voc_c)
+  idf_c <- .idf_suave(Matrix::colSums(Cc > 0), N)
+  X_char <- .normalizar_filas_l2(Cc %*% Matrix::Diagonal(x = idf_c))
+  colnames(X_char) <- voc_c
+  # vocabulario para corregir consultas: palabras sin stemming, con su frecuencia
+  tk_v <- tokenizar(normalizar_texto(textos))
+  fv <- table(unlist(lapply(tk_v, unique), use.names = FALSE))
+  list(
+    ids = ids, creado = Sys.time(),
+    parametros = list(min_df = min_df, k1 = k1, b = b, n_char = n_char),
+    palabras = list(vocab = voc_p, idf = idf_p, X = X_tfidf),
+    bm25 = list(vocab = voc_p, W = W_bm25),
+    char = list(vocab = voc_c, idf = idf_c, X = X_char, n = n_char),
+    corrector = list(vocab = names(fv), frecuencia = as.integer(fv),
+                     marcas = unique(c(marcas_tokens))),
+    diagnostico = rbind(.diagnostico_matriz(X_tfidf, "palabras (TF-IDF / BM25)", min_df),
+                        .diagnostico_matriz(X_char, "n-gramas de caracteres 3-4 (TF-IDF)", min_df))
+  )
+}
+
+# ---- 7. Correccion ortografica de la consulta ----------------------------
+# Cada palabra de la consulta se compara con el vocabulario del corpus
+# (Levenshtein). No se corrigen: numeros y medidas, palabras que ya estan en el
+# vocabulario, marcas conocidas, palabras de menos de 4 letras, palabras vacias
+# ni palabras comunes de una consulta de compra. Se corrige solo si la distancia
+# es <= 1 (palabras de hasta 7 letras) o <= 2 (8 letras o mas), si la sugerencia
+# empieza por la misma letra (los errores de digitacion rara vez cambian la
+# primera) y, en empate, gana la palabra mas frecuente del corpus.
+# Ejemplo que motiva el limite: con distancia 2 en palabras de 6 letras,
+# "dental" se convertia en "menta".
+PALABRAS_CONSULTA <- c("barato", "barata", "baratos", "baratas", "economico", "economica",
+                       "precio", "precios", "oferta", "ofertas", "mejor", "grande", "pequeno")
+
+corregir_consulta <- function(consulta, indice) {
+  norm <- normalizar_texto(consulta)
+  tk <- tokenizar(norm)[[1]]
+  vacia <- list(original = consulta, corregida = norm, hubo_cambios = FALSE,
+                cambios = data.frame(original = character(0), sugerida = character(0), distancia = integer(0)))
+  if (length(tk) == 0) return(vacia)
+  cv <- indice$corrector
+  protegida <- grepl("[0-9]", tk) | tk %in% cv$vocab | tk %in% cv$marcas | nchar(tk) < 4 |
+    tk %in% STOPWORDS_ES | tk %in% c("sin", "con", "para", "no") | tk %in% PALABRAS_CONSULTA
+  cambios <- list()
+  for (k in which(!protegida)) {
+    d <- .lev(tk[k], cv$vocab)
+    tope <- if (nchar(tk[k]) <= 7) 1 else 2
+    cand <- which(d <= tope & substr(cv$vocab, 1, 1) == substr(tk[k], 1, 1))
+    if (length(cand) == 0) next
+    mejor <- cand[order(d[cand], -cv$frecuencia[cand])][1]
+    cambios[[length(cambios) + 1]] <- data.frame(original = tk[k], sugerida = cv$vocab[mejor],
+                                                 distancia = as.integer(d[mejor]))
+    tk[k] <- cv$vocab[mejor]
+  }
+  if (length(cambios) == 0) return(vacia)
+  list(original = consulta, corregida = paste(tk, collapse = " "), hubo_cambios = TRUE,
+       cambios = do.call(rbind, cambios))
+}
+
+# ---- 8. Busqueda ---------------------------------------------------------
+ESTRATEGIAS <- c("TF-IDF palabras (coseno)" = "palabras",
+                 "BM25 palabras" = "bm25",
+                 "TF-IDF n-gramas de caracteres (coseno)" = "char")
+
+.puntajes <- function(consulta_norm, indice, estrategia) {
+  N <- length(indice$ids)
+  if (estrategia %in% c("palabras", "bm25")) {
+    tk <- tokenizar(texto_busqueda_palabras(consulta_norm))[[1]]
+    if (estrategia == "palabras") {
+      q <- .dtm(list(tk), indice$palabras$vocab)
+      if (Matrix::nnzero(q) == 0) return(rep(0, N))
+      q <- .normalizar_filas_l2(q %*% Matrix::Diagonal(x = indice$palabras$idf))
+      return(as.numeric(indice$palabras$X %*% Matrix::t(q)))
+    }
+    j <- unique(stats::na.omit(match(tk, indice$bm25$vocab)))
+    if (length(j) == 0) return(rep(0, N))
+    return(as.numeric(Matrix::rowSums(indice$bm25$W[, j, drop = FALSE])))
+  }
+  q <- .dtm(.char_ngramas(texto_busqueda_char(consulta_norm), indice$char$n), indice$char$vocab)
+  if (Matrix::nnzero(q) == 0) return(rep(0, N))
+  q <- .normalizar_filas_l2(q %*% Matrix::Diagonal(x = indice$char$idf))
+  as.numeric(indice$char$X %*% Matrix::t(q))
+}
+
+# Umbral minimo de puntaje para considerar un resultado (por estrategia). Con
+# n-gramas casi cualquier consulta comparte algun trigrama con algun anuncio,
+# por eso necesita un umbral; en palabras y BM25 basta con puntaje > 0.
+UMBRAL_MINIMO <- c(palabras = 0, bm25 = 0, char = 0.15)
+
+# Devuelve un data.frame (posicion, id_anuncio, puntaje) con atributos:
+# consulta_usada, correccion (o NULL) y mensaje (NULL si hay resultados).
+# `ids` restringe la busqueda a los anuncios que dejan pasar los filtros de la app.
+buscar <- function(consulta, indice, estrategia = "bm25", n = 10, corregir = TRUE, ids = NULL,
+                   umbral = UMBRAL_MINIMO[[estrategia]]) {
+  vacio <- data.frame(posicion = integer(0), id_anuncio = integer(0), puntaje = numeric(0))
+  if (is.null(consulta) || !nzchar(trimws(consulta))) {
+    attr(vacio, "mensaje") <- "Escriba una consulta."
+    return(vacio)
+  }
+  corr <- if (corregir) corregir_consulta(consulta, indice) else NULL
+  usada <- if (!is.null(corr) && corr$hubo_cambios) corr$corregida else normalizar_texto(consulta)
+  s <- .puntajes(usada, indice, estrategia)
+  ok <- s > umbral
+  if (!is.null(ids)) ok <- ok & indice$ids %in% ids
+  ix <- which(ok)
+  ix <- ix[order(-s[ix], indice$ids[ix])][seq_len(min(n, length(ix)))]
+  res <- if (length(ix) == 0) vacio else
+    data.frame(posicion = seq_along(ix), id_anuncio = indice$ids[ix], puntaje = round(s[ix], 4))
+  attr(res, "consulta_usada") <- usada
+  attr(res, "correccion") <- if (!is.null(corr) && corr$hubo_cambios) corr else NULL
+  if (nrow(res) == 0) attr(res, "mensaje") <- "No hay anuncios relevantes para esta consulta."
+  res
+}
+
+# Precio por unidad de medida y marca del mas barato SIN mezclar medidas:
+# el minimo se busca por separado entre ml, entre g y entre unidades.
+marcar_mas_barato <- function(precio, cantidad_total, medida) {
+  pu <- ifelse(!is.na(cantidad_total) & cantidad_total > 0, precio / cantidad_total, NA_real_)
+  mas_barato <- rep(FALSE, length(pu))
+  for (m in unique(stats::na.omit(medida))) {
+    ix <- which(medida == m & !is.na(pu))
+    if (length(ix)) mas_barato[ix[pu[ix] == min(pu[ix])]] <- TRUE
+  }
+  data.frame(precio_unitario = round(pu, 2), mas_barato_por_medida = mas_barato)
+}
+
+# ---- 9. Objetos precalculados --------------------------------------------
+# Lee la base, extrae atributos, construye el indice y guarda:
+#   objetos/indice_busqueda.rds   (lo carga la app al iniciar)
+#   tablas textos_proc y atributos_texto en la base (los campos originales
+#   de `anuncios` no se modifican)
+# La app llama esta funcion despues de una actualizacion que agrega anuncios.
+construir_objetos <- function(ruta_bd, dir_objetos = "objetos", escribir_bd = TRUE,
+                              ruta_marcas = "revision/marcas_adicionales.txt") {
+  con <- DBI::dbConnect(RSQLite::SQLite(), ruta_bd)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  t0 <- Sys.time()
+  docs <- documentos_corpus(con)
+  gaz <- construir_gazetteer_marcas(docs$marca_original, umbral = 0.2,
+                                    adicionales = leer_marcas_adicionales(ruta_marcas))
+  atr <- extraer_atributos(docs, gaz)
+  marcas_tk <- unique(unlist(tokenizar(.norm_marca(gaz$alias))))
+  indice <- construir_indice(docs$id_anuncio, docs$texto_doc, marcas_tokens = marcas_tk)
+  indice$atributos <- atr[, c("id_anuncio", "marca", "cantidad_unidad", "medida",
+                              "unidades", "cantidad_total", "variante")]
+  dir.create(dir_objetos, showWarnings = FALSE, recursive = TRUE)
+  saveRDS(indice, file.path(dir_objetos, "indice_busqueda.rds"))
+  if (escribir_bd) {
+    fecha <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+    DBI::dbWriteTable(con, "textos_proc", overwrite = TRUE, data.frame(
+      id_anuncio = docs$id_anuncio, texto_documento = docs$texto_doc,
+      texto_normalizado = atr$texto_norm,
+      texto_busqueda = texto_busqueda_palabras(docs$texto_doc),
+      n_tokens = lengths(tokenizar(atr$texto_norm)), fecha_proceso = fecha))
+    DBI::dbWriteTable(con, "atributos_texto", overwrite = TRUE, data.frame(
+      atr[, c("id_anuncio", "marca", "marca_fuente", "cantidad_unidad", "medida", "unidades",
+              "cantidad_total", "patron", "n_medidas", "variante")],
+      metodo = "reglas_v1", fecha_proceso = fecha))
+  }
+  list(indice = indice, atributos = atr, gazetteer = gaz,
+       segundos = round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 2))
 }

@@ -5,6 +5,11 @@ server <- function(input, output, session) {
   
   # El orden en server.R es: opc, el observe, texto_d, f, ind, y al final los output.
   version <- reactiveVal(0)     # sube en 1 cuando hay datos nuevos y obliga a recalcular
+  
+  # Índice como valor reactivo: se lee al iniciar la sesión y se vuelve a
+  #     leer cuando el botón "Actualizar" reconstruye los objetos.
+  indice <- reactiveVal(readRDS(RUTA_INDICE))
+  
   opc <- reactive({ version(); opciones_filtros(con) })
   
   observe({
@@ -262,7 +267,13 @@ server <- function(input, output, session) {
     tryCatch(tarea$result(),
              error = function(e) if (inherits(e, "shiny.silent.error")) stop(e) else list(error = conditionMessage(e))))
   
-  observeEvent(tarea$status(), if (tarea$status() == "success") version(version() + 1))
+  observeEvent(tarea$status(), {
+    if (tarea$status() == "success") {
+      construir_objetos(ruta_bd)
+      indice(readRDS(RUTA_INDICE))
+      version(version() + 1)
+    }
+  })
   
   output$msg_act <- renderText({
     r <- resultado()
@@ -272,4 +283,60 @@ server <- function(input, output, session) {
   })
   output$t_act    <- renderTable(req(resultado()$resumen))
   output$t_act_ej <- renderTable(req(resultado()$ejecuciones_nuevas))
+  
+  # 4.3 Búsqueda: solo corre al pulsar el botón (no en cada tecla).
+  resultado_busqueda <- reactive({
+    ids_filtro <- unique(con_filtros(filtrar_precios)$id_anuncio)     # provisional: sin filtros de la barra lateral (ver abajo)
+    t0 <- Sys.time()
+    r <- buscar(input$consulta, indice(),
+                estrategia = input$estrategia,
+                n          = as.integer(input$n_resultados),
+                corregir   = !input$sin_correccion,
+                ids        = ids_filtro)
+    attr(r, "ms") <- round(1000 * as.numeric(difftime(Sys.time(), t0, units = "secs")), 1)
+    r
+  }) |> bindEvent(input$btn_buscar)
+  
+  # 4.4 Aviso: mensaje de error, o "Se buscó: ..." con el tiempo de respuesta.
+  output$aviso_busqueda <- renderUI({
+    r <- resultado_busqueda()
+    if (!is.null(attr(r, "mensaje"))) return(div(class = "alert alert-warning", attr(r, "mensaje")))
+    corr <- attr(r, "correccion")
+    texto <- if (is.null(corr)) {
+      paste0(nrow(r), " resultados en ", attr(r, "ms"), " ms")
+    } else {
+      paste0("Se buscó: «", corr$corregida, "» en lugar de «", corr$original, "». ",      
+             "Marca la casilla de arriba para buscar la consulta original.")
+    }
+    div(class = "alert alert-info", texto)
+  })
+  
+  # 4.5 Tabla de resultados
+  output$tabla_busqueda <- DT::renderDT({
+    r <- resultado_busqueda()
+    req(nrow(r) > 0)
+    precios <- ultimo_precio_anuncios(con, r$id_anuncio)
+    atr     <- indice()$atributos
+    d <- merge(r, precios, by = "id_anuncio")
+    d <- merge(d, atr, by = "id_anuncio", all.x = TRUE)
+    d <- d[order(d$posicion), ]
+    d <- cbind(d, marcar_mas_barato(d$precio, d$cantidad_total, d$medida))
+    tabla <- data.frame(
+      `#`           = d$posicion,
+      Puntaje       = round(d$puntaje, 3),
+      Comercio      = d$comercio,
+      Anuncio       = d$nombre,
+      Marca         = d$marca,
+      Presentación  = ifelse(is.na(d$cantidad_total), "",
+                             paste(d$unidades, "x", d$cantidad_unidad, d$medida)),
+      Precio        = formato_cop(d$precio),                                  
+      Fecha = sub("T", " ", substr(d$fecha_hora_consulta, 1, 16)),
+      `Precio por medida` = ifelse(is.na(d$precio_unitario), "",
+                                   paste0(round(d$precio_unitario, 1), " $/", d$medida)),
+      `Más barato`  = ifelse(d$mas_barato_por_medida, "✔", ""),
+      Enlace        = paste0('<a href="', d$url_producto, '" target="_blank">ver</a>'),
+      check.names = FALSE)
+    DT::datatable(tabla, escape = FALSE, rownames = FALSE,            
+                  options = list(dom = "t", pageLength = 20))
+  })
 }

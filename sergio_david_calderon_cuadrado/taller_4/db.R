@@ -534,3 +534,14 @@ promociones_por_comercio <- function(con, f = NULL) {
        LEFT JOIN (%s) m ON m.comercio = c.comercio
       ORDER BY c.comercio", b$fuente, desc), c(b$params, b$params))
 }
+
+# Último precio de una lista de anuncios. Un "?" por id: valores como parámetros.
+ultimo_precio_anuncios <- function(con, ids) {
+  ids <- as.integer(ids)
+  if (length(ids) == 0) return(data.frame())
+  sql <- paste0(
+    "SELECT id_anuncio, comercio, nombre, precio, fecha_hora_consulta, url_producto
+       FROM v_ultimo_precio
+      WHERE id_anuncio IN (", paste(rep("?", length(ids)), collapse = ", "), ")")
+  DBI::dbGetQuery(con, sql, params = as.list(ids))
+}

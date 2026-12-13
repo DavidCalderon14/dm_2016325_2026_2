@@ -74,6 +74,19 @@
               tableOutput("t_avance"),
               tableOutput("t_act"),
               tableOutput("t_act_ej")),          # <- cierra nav_panel("Actualizar") y lleva coma
-    nav_panel("Tabla", DTOutput("tabla"))
-  )                                      # <- cierra page_navbar
-
+    nav_panel("Tabla", DTOutput("tabla")),      
+  nav_panel(
+    "Buscar",
+    layout_columns(
+      col_widths = c(6, 3, 3),
+      textInput("consulta", "Consulta", placeholder = "Ej.: lubriderm humectación diaria 400 ml"),
+      radioButtons("estrategia", "Estrategia", choices = ESTRATEGIAS),
+      radioButtons("n_resultados", "Resultados", choices = c(5, 10, 20),
+                   selected = 10, inline = TRUE)
+    ),
+    checkboxInput("sin_correccion", "Buscar la consulta tal como la escribí (sin corrección)", FALSE),
+    actionButton("btn_buscar", "Buscar", class = "btn-primary"),
+    uiOutput("aviso_busqueda"),
+    DT::DTOutput("tabla_busqueda")
+  )
+)
