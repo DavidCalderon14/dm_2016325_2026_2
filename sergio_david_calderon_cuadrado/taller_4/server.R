@@ -10,6 +10,13 @@ server <- function(input, output, session) {
   #     leer cuando el botón "Actualizar" reconstruye los objetos.
   indice <- reactiveVal(readRDS(RUTA_INDICE))
   
+  opciones_canasta <- reactive({
+    pr <- opc()$productos
+    g  <- unique(indice()$grupos_canasta[, c("id_grupo", "nombre")])
+    c(setNames(paste0("p", pr$id_producto), pr$producto),
+      setNames(paste0("g", g$id_grupo), paste0(g$nombre, " (emparejamiento automático)")))
+  })
+  
   opc <- reactive({ version(); opciones_filtros(con) })
   
   observe({
@@ -168,8 +175,7 @@ server <- function(input, output, session) {
     updateSelectInput(session, "ej_a", choices = etiquetas, selected = comp[2])
     updateSelectInput(session, "ej_b", choices = etiquetas, selected = comp[1])
     updateSelectInput(session, "canasta_ej", choices = etiquetas, selected = comp[1])
-    updateSelectizeInput(session, "canasta_prod",
-                         choices = setNames(opc()$productos$id_producto, opc()$productos$producto))
+    updateSelectizeInput(session, "canasta_prod", choices = opciones_canasta())
   })
   
   cambios <- reactive({
@@ -200,7 +206,7 @@ server <- function(input, output, session) {
   
   output$canasta_cantidades <- renderUI({
     req(input$canasta_prod)
-    nombres <- setNames(opc()$productos$producto, opc()$productos$id_producto)
+    nombres <- setNames(names(opciones_canasta()), opciones_canasta())
     tagList(lapply(input$canasta_prod, function(id) {
       previo <- isolate(input[[paste0("cant_", id)]])
       numericInput(paste0("cant_", id), paste("Cantidad:", nombres[[id]]),
@@ -212,12 +218,12 @@ server <- function(input, output, session) {
     req(input$canasta_prod)
     cant <- lapply(input$canasta_prod, function(id) input[[paste0("cant_", id)]])
     req(!any(sapply(cant, is.null)))
-    data.frame(id_producto = as.integer(input$canasta_prod), cantidad = unlist(cant))
+    data.frame(clave = input$canasta_prod, cantidad = unlist(cant))
   })
   
   canasta_res <- reactive({
     req(input$canasta_ej)
-    tryCatch(canasta(con, items(), input$canasta_ej),
+    tryCatch(canasta_ampliada(con, items(), input$canasta_ej, indice()$grupos_canasta),
              error_validacion = function(e) validate(need(FALSE, conditionMessage(e))))
   })
   
@@ -336,7 +342,81 @@ server <- function(input, output, session) {
       `Más barato`  = ifelse(d$mas_barato_por_medida, "✔", ""),
       Enlace        = paste0('<a href="', d$url_producto, '" target="_blank">ver</a>'),
       check.names = FALSE)
-    DT::datatable(tabla, escape = FALSE, rownames = FALSE,            
+    DT::datatable(tabla, escape = FALSE, rownames = FALSE, selection = "single",
                   options = list(dom = "t", pageLength = 20))
+  })
+  
+  
+  # 3.1 Equivalentes del anuncio seleccionado en la tabla de resultados.
+  #     DT crea solo el input <id_de_la_tabla>_rows_selected con el número de fila.
+  output$tabla_equivalentes <- DT::renderDT({
+    r <- resultado_busqueda()
+    fila <- input$tabla_busqueda_rows_selected
+    req(nrow(r) > 0, length(fila) == 1)
+    id <- r$id_anuncio[fila]
+    e <- equivalentes(id, indice()$emparejamientos)
+    validate(need(nrow(e) > 0, "Este anuncio no tiene equivalentes propuestos en otros comercios."))
+    ids <- c(id, e$id_anuncio)
+    p <- ultimo_precio_anuncios(con, ids)
+    d <- merge(data.frame(id_anuncio = ids, puntaje = c(NA, e$puntaje),
+                          estado = c("anuncio elegido", e$estado)), p, by = "id_anuncio")
+    d <- merge(d, indice()$atributos, by = "id_anuncio", all.x = TRUE)
+    d <- cbind(d, marcar_mas_barato(d$precio, d$cantidad_total, d$medida))
+    d <- d[order(is.na(d$puntaje), -d$puntaje), ]
+    DT::datatable(data.frame(
+      Comercio = d$comercio, Anuncio = d$nombre,
+      Puntaje = round(d$puntaje, 3), Estado = d$estado,
+      Precio = formato_cop(d$precio),
+      `Precio por medida` = paste0(round(d$precio_unitario, 1), " $/", d$medida),
+      `Más barato` = ifelse(d$mas_barato_por_medida, "✔", ""),
+      check.names = FALSE), rownames = FALSE, options = list(dom = "t"))
+  })
+  
+  # 3.2 Datos de temas: un anuncio por fila con su tema, comercio y último precio.
+  datos_temas <- reactive({
+    t <- indice()$temas
+    p <- ultimo_precio_anuncios(con, t$id_anuncio)
+    merge(t, p[, c("id_anuncio", "comercio", "precio")], by = "id_anuncio")
+  })
+  
+  # 3.3 Gráfico: columnas apiladas (anuncios por tema y comercio); el tooltip
+  #     muestra el precio mediano de ese tema en ese comercio.
+  resumen_temas <- reactive({
+    d <- datos_temas()
+    a <- aggregate(precio ~ nombre_tema + comercio, data = d,
+                   FUN = function(x) c(n = length(x), mediana = stats::median(x)))
+    a <- data.frame(nombre_tema = a$nombre_tema, comercio = a$comercio,
+                    anuncios = a$precio[, "n"], mediana = a$precio[, "mediana"])
+    a$pct <- round(100 * a$anuncios / ave(a$anuncios, a$comercio, FUN = sum), 1)
+    a$mediana_txt <- formato_cop(a$mediana)
+    a
+  })
+  
+  # Barras horizontales al 100 %: cada barra es un comercio y cada color un tema.
+  output$g_temas_composicion <- renderHighchart({
+    a <- resumen_temas()
+    hchart(a, "bar", hcaes(x = comercio, y = pct, group = nombre_tema)) |>
+      hc_plotOptions(bar = list(stacking = "percent")) |>
+      hc_yAxis(title = list(text = "% de los anuncios del comercio"), max = 100) |>
+      hc_xAxis(title = list(text = NULL)) |>
+      hc_tooltip(pointFormat = "{series.name}: {point.pct} % ({point.anuncios} anuncios)")
+  })
+  
+  # Columnas agrupadas: para cada tema, el precio mediano en cada comercio.
+  output$g_temas_precio <- renderHighchart({
+    a <- resumen_temas()
+    a$comercio <- factor(a$comercio, levels = names(PALETA_COMERCIOS))
+    hchart(a, "column", hcaes(x = nombre_tema, y = mediana, group = comercio)) |>
+      hc_colors(unname(PALETA_COMERCIOS)) |>
+      hc_xAxis(title = list(text = NULL)) |>
+      hc_yAxis(title = list(text = "Precio mediano (COP)")) |>
+      hc_tooltip(pointFormat = "{series.name}: {point.mediana_txt} ({point.anuncios} anuncios)")
+  })
+  
+  # 3.4 Tabla de términos de cada tema
+  output$t_temas <- renderTable({
+    tt <- indice()$temas_terminos
+    data.frame(Tema = tt$nombre, Anuncios = tt$anuncios, `Términos característicos` = tt$terminos,
+               check.names = FALSE)
   })
 }

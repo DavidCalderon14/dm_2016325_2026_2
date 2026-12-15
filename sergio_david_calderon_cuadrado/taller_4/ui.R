@@ -87,6 +87,19 @@
     checkboxInput("sin_correccion", "Buscar la consulta tal como la escribí (sin corrección)", FALSE),
     actionButton("btn_buscar", "Buscar", class = "btn-primary"),
     uiOutput("aviso_busqueda"),
-    DT::DTOutput("tabla_busqueda")
-  )
+    DT::DTOutput("tabla_busqueda"),
+    card(card_header("Equivalentes en otros comercios (emparejamiento automático)"),
+         p(class = "text-muted", "Selecciona una fila de la tabla de resultados."),
+         DT::DTOutput("tabla_equivalentes"))
+  ),
+  nav_panel("Temas",
+            p(class = "text-muted",
+              "Los anuncios se agruparon automáticamente por el texto de su nombre (LSA + K-means), ",
+              "sin usar la marca ni el tamaño. Cada tema reúne productos de uso parecido."),
+            layout_columns(fill = FALSE, col_widths = c(6, 6),
+                           card(card_header("¿Qué tipo de productos vende cada comercio? (% de sus anuncios)"),
+                                highchartOutput("g_temas_composicion")),
+                           card(card_header("Precio mediano de cada tema por comercio (COP)"),
+                                highchartOutput("g_temas_precio"))),
+            card(card_header("Términos característicos de cada tema"), tableOutput("t_temas")))
 )

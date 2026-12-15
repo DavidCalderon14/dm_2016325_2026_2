@@ -20,6 +20,8 @@
 #   7. Correccion ortografica de la consulta
 #   8. Busqueda
 #   9. Objetos precalculados (indice y tablas nuevas en la base)
+#  10. Emparejamiento automatico entre comercios
+#  11. Agrupacion por temas (LSA + K-means)
 
 # ---- 0. Constantes -------------------------------------------------------
 
@@ -824,6 +826,31 @@ construir_objetos <- function(ruta_bd, dir_objetos = "objetos", escribir_bd = TR
   indice <- construir_indice(docs$id_anuncio, docs$texto_doc, marcas_tokens = marcas_tk)
   indice$atributos <- atr[, c("id_anuncio", "marca", "cantidad_unidad", "medida",
                               "unidades", "cantidad_total", "variante")]
+  indice$comercio <- docs$comercio
+  # emparejamiento (solo texto y atributos; id_producto se usa despues para el estado)
+  pares <- proponer_pares(pares_candidatos(indice, docs$comercio), UMBRAL_EMPAREJAMIENTO)
+  pares <- estado_pares(pares, docs)
+  grupos <- grupos_equivalentes(pares)
+  emp <- pares[pares$propuesto | pares$fuente_estado %in% "revision manual Taller 4", ]
+  emp$id_grupo <- grupos$id_grupo[match(emp$id_anuncio_a, grupos$id_anuncio)]
+  emp <- data.frame(emp[, c("id_anuncio_a", "id_anuncio_b", "comercio_a", "comercio_b", "puntaje",
+                            "sim_texto", "sim_variante", "propuesto", "estado", "fuente_estado", "id_grupo")],
+                    metodo = METODO_EMPAREJAMIENTO, umbral = UMBRAL_EMPAREJAMIENTO)
+  indice$emparejamientos <- emp
+  indice$grupos_canasta <- grupos_para_canasta(emp, docs)
+  # temas
+  tt <- texto_temas(docs$texto_doc, atr$marca)
+  lsa <- matriz_lsa(tt)
+  tema <- agrupar_temas(lsa$Z, K_TEMAS)
+  term <- terminos_tema(tt, tema)
+  nom <- leer_nombres_temas()
+  nombre <- if (!is.null(nom)) nom$nombre[match(term$tema, nom$tema)] else rep(NA_character_, nrow(term))
+  nombre[is.na(nombre)] <- paste0("Tema ", term$tema[is.na(nombre)], ": ",
+                                  sub("^(([^,]+,){0,2}[^,]+).*$", "\\1", term$terminos[is.na(nombre)]))
+  term$nombre <- nombre
+  indice$temas <- data.frame(id_anuncio = docs$id_anuncio, tema = tema,
+                             nombre_tema = nombre[match(tema, term$tema)])
+  indice$temas_terminos <- term
   dir.create(dir_objetos, showWarnings = FALSE, recursive = TRUE)
   saveRDS(indice, file.path(dir_objetos, "indice_busqueda.rds"))
   if (escribir_bd) {
@@ -837,7 +864,283 @@ construir_objetos <- function(ruta_bd, dir_objetos = "objetos", escribir_bd = TR
       atr[, c("id_anuncio", "marca", "marca_fuente", "cantidad_unidad", "medida", "unidades",
               "cantidad_total", "patron", "n_medidas", "variante")],
       metodo = "reglas_v1", fecha_proceso = fecha))
+    DBI::dbWriteTable(con, "emparejamientos_auto", overwrite = TRUE,
+                      data.frame(emp, fecha_proceso = fecha))
+    DBI::dbWriteTable(con, "grupos_tema", overwrite = TRUE,
+                      data.frame(indice$temas, metodo = METODO_TEMAS, k = K_TEMAS, fecha_proceso = fecha))
   }
-  list(indice = indice, atributos = atr, gazetteer = gaz,
+  list(indice = indice, atributos = atr, gazetteer = gaz, pares = pares, docs = docs,
        segundos = round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 2))
+}
+
+# ---- 10. Emparejamiento automatico entre comercios -----------------------
+# Entradas: solo el texto y los atributos extraidos (marca, contenido, unidades,
+# variante). SKU e id_producto NO se usan; id_producto sirve solo para evaluar.
+#
+# Puntaje de un par = 0,5 * similitud textual (coseno sobre TF-IDF de n-gramas
+# de caracteres) + 0,5 * similitud de variante (Jaccard de palabras).
+# Reglas duras (todas deben cumplirse):
+#   misma marca (ambas conocidas), mismo contenido total (+-2 %) y misma
+#   medida, mismo numero de unidades.
+# Un par se propone si cumple las reglas, supera el umbral y cada anuncio es
+# el mejor candidato del otro dentro de ese comercio (mejor mutuo).
+
+UMBRAL_EMPAREJAMIENTO <- 0.6   # se fija con la curva de F1 (scripts/f3_emparejamiento.R)
+PESO_TEXTO <- 0.5
+METODO_EMPAREJAMIENTO <- "char_tfidf+variante+reglas_v1"
+
+# La variante se compara con sinonimos y stemming; "UV15", "FPS 15" y
+# "proteccion solar FPS 15" describen lo mismo (factor de proteccion 15).
+.tokens_variante <- function(v) {
+  v <- normalizar_texto(ifelse(is.na(v), "", v), sinonimos = TRUE, stopwords = TRUE)
+  v <- gsub("\\b(?:uv|fps|spf)\\s*(\\d+)\\b", "fps\\1", v, perl = TRUE)
+  tk <- tokenizar(v)
+  lapply(tk, function(z) {
+    if (any(grepl("^fps\\d+$", z))) z <- setdiff(z, c("proteccion", "protector", "solar"))
+    unique(SnowballC::wordStem(z, language = "spanish"))
+  })
+}
+
+.jaccard <- function(a, b) {
+  if (length(a) == 0 && length(b) == 0) return(1)
+  length(intersect(a, b)) / length(union(a, b))
+}
+
+# Todos los pares de anuncios de comercios distintos con sus similitudes y reglas.
+pares_candidatos <- function(indice, comercio) {
+  ids <- indice$ids
+  atr <- indice$atributos[match(ids, indice$atributos$id_anuncio), ]
+  S <- as.matrix(Matrix::tcrossprod(indice$char$X))
+  g <- which(upper.tri(S), arr.ind = TRUE)
+  g <- g[comercio[g[, 1]] != comercio[g[, 2]], , drop = FALSE]
+  tv <- .tokens_variante(atr$variante)
+  i <- g[, 1]; j <- g[, 2]
+  sim_var <- mapply(function(a, b) .jaccard(tv[[a]], tv[[b]]), i, j)
+  ua <- ifelse(is.na(atr$unidades), 1, atr$unidades)
+  p <- data.frame(
+    id_anuncio_a = ids[i], id_anuncio_b = ids[j],
+    comercio_a = comercio[i], comercio_b = comercio[j],
+    sim_texto = round(S[g], 4), sim_variante = round(sim_var, 4),
+    regla_marca = !is.na(atr$marca[i]) & !is.na(atr$marca[j]) & atr$marca[i] == atr$marca[j],
+    regla_contenido = !is.na(atr$cantidad_total[i]) & !is.na(atr$cantidad_total[j]) &
+      (atr$medida[i] == atr$medida[j]) %in% TRUE &
+      abs(atr$cantidad_total[i] - atr$cantidad_total[j]) <= 0.02 * pmax(atr$cantidad_total[i], atr$cantidad_total[j]),
+    regla_unidades = ua[i] == ua[j],
+    stringsAsFactors = FALSE)
+  p$regla_contenido[is.na(p$regla_contenido)] <- FALSE
+  p$cumple_reglas <- p$regla_marca & p$regla_contenido & p$regla_unidades
+  p$puntaje <- round(PESO_TEXTO * p$sim_texto + (1 - PESO_TEXTO) * p$sim_variante, 4)
+  p
+}
+
+# Marca los pares propuestos: reglas + umbral + mejor mutuo por comercio.
+proponer_pares <- function(p, umbral = UMBRAL_EMPAREJAMIENTO, reglas = TRUE) {
+  ok <- p$puntaje >= umbral
+  if (reglas) ok <- ok & p$cumple_reglas
+  c_ <- p[ok, ]
+  if (nrow(c_) == 0) { p$propuesto <- FALSE; return(p) }
+  # mejor candidato de A en el comercio de B y de B en el comercio de A
+  c_ <- c_[order(-c_$puntaje), ]
+  mejor_a <- !duplicated(paste(c_$id_anuncio_a, c_$comercio_b))
+  mejor_b <- !duplicated(paste(c_$id_anuncio_b, c_$comercio_a))
+  elegidos <- paste(c_$id_anuncio_a, c_$id_anuncio_b)[mejor_a & mejor_b]
+  p$propuesto <- paste(p$id_anuncio_a, p$id_anuncio_b) %in% elegidos
+  p
+}
+
+# Pares de referencia: anuncios con la correspondencia manual del Taller 1.
+# Universo de evaluacion: todos los pares entre comercios de esos anuncios.
+evaluar_emparejamiento <- function(p, ref_id_producto, ids, umbrales = seq(0.3, 0.95, 0.05)) {
+  ref <- setNames(ref_id_producto, ids)
+  ra <- ref[as.character(p$id_anuncio_a)]; rb <- ref[as.character(p$id_anuncio_b)]
+  en_ref <- !is.na(ra) & !is.na(rb)
+  verdad <- (ra == rb)[en_ref]
+  filas <- list()
+  for (metodo in c("solo texto (coseno n-gramas)", "texto + variante + reglas")) {
+    for (u in umbrales) {
+      pred <- if (metodo == "solo texto (coseno n-gramas)") p$sim_texto >= u else
+        proponer_pares(p, u)$propuesto
+      pr <- pred[en_ref]
+      tp <- sum(pr & verdad); fp <- sum(pr & !verdad); fn <- sum(!pr & verdad)
+      prec <- if (tp + fp == 0) NA else tp / (tp + fp)
+      rec <- tp / (tp + fn)
+      f1 <- if (is.na(prec) || prec + rec == 0) NA else 2 * prec * rec / (prec + rec)
+      filas[[length(filas) + 1]] <- data.frame(metodo = metodo, umbral = u, vp = tp, fp = fp, fn = fn,
+                                               precision = round(100 * prec, 1), recall = round(100 * rec, 1), f1 = round(100 * f1, 1))
+    }
+  }
+  list(curva = do.call(rbind, filas), positivos = sum(verdad), pares_universo = sum(en_ref))
+}
+
+# Grupos de anuncios equivalentes (componentes conexas de los pares propuestos).
+grupos_equivalentes <- function(p) {
+  e <- p[p$propuesto, c("id_anuncio_a", "id_anuncio_b")]
+  ids <- unique(c(e$id_anuncio_a, e$id_anuncio_b))
+  padre <- setNames(ids, ids)
+  raiz <- function(x) { while (padre[[as.character(x)]] != x) x <- padre[[as.character(x)]]; x }
+  for (k in seq_len(nrow(e))) {
+    a <- raiz(e$id_anuncio_a[k]); b <- raiz(e$id_anuncio_b[k])
+    if (a != b) padre[[as.character(max(a, b))]] <- min(a, b)
+  }
+  if (length(ids) == 0) return(data.frame(id_anuncio = integer(0), id_grupo = integer(0)))
+  r <- vapply(ids, raiz, numeric(1))
+  data.frame(id_anuncio = ids, id_grupo = as.integer(factor(r)))
+}
+
+# Hoja para revisar a mano pares FUERA de la referencia: los propuestos con
+# mayor puntaje y los mas cercanos al umbral (propuestos y no propuestos que
+# cumplen las reglas). No se sobrescribe si ya existe.
+crear_hoja_pares <- function(p, docs, umbral = UMBRAL_EMPAREJAMIENTO, n_altos = 15, n_cerca = 25, semilla = 4242) {
+  ref <- setNames(docs$ref_id_producto, docs$id_anuncio)
+  fuera <- is.na(ref[as.character(p$id_anuncio_a)]) | is.na(ref[as.character(p$id_anuncio_b)])
+  q <- p[fuera & p$cumple_reglas, ]
+  altos <- head(q[q$propuesto, ][order(-q$puntaje[q$propuesto]), ], n_altos)
+  resto <- q[!paste(q$id_anuncio_a, q$id_anuncio_b) %in% paste(altos$id_anuncio_a, altos$id_anuncio_b), ]
+  cerca <- head(resto[order(abs(resto$puntaje - umbral)), ], n_cerca)
+  h <- rbind(cbind(tipo = "puntaje_alto", altos), cbind(tipo = "cerca_umbral", cerca))
+  # si quedan menos de 35, se completa con los pares de texto mas parecido que
+  # las reglas rechazaron (miden lo que las reglas podrian estar perdiendo)
+  if (nrow(h) < 35) {
+    rr <- p[fuera & !p$cumple_reglas, ]
+    rr <- head(rr[order(-rr$sim_texto), ], 35 - nrow(h))
+    h <- rbind(h, cbind(tipo = "rechazado_por_regla", rr))
+  }
+  nom <- setNames(docs$texto_doc, docs$id_anuncio)
+  data.frame(id_anuncio_a = h$id_anuncio_a, comercio_a = h$comercio_a, texto_a = nom[as.character(h$id_anuncio_a)],
+             id_anuncio_b = h$id_anuncio_b, comercio_b = h$comercio_b, texto_b = nom[as.character(h$id_anuncio_b)],
+             tipo = h$tipo, puntaje = h$puntaje, propuesto = as.integer(h$propuesto),
+             mismo_producto = NA_integer_, observaciones = NA_character_)
+}
+
+# Estado de cada par: validada / rechazada segun la revision manual
+# (revision/pares_revisados.csv) o la correspondencia manual del Taller 1
+# (que solo se usa aqui, despues de proponer); propuesta en otro caso.
+estado_pares <- function(p, docs, ruta_revision = "revision/pares_revisados.csv") {
+  ref <- setNames(docs$ref_id_producto, docs$id_anuncio)
+  ra <- ref[as.character(p$id_anuncio_a)]; rb <- ref[as.character(p$id_anuncio_b)]
+  p$estado <- "propuesta"; p$fuente_estado <- NA_character_
+  en_ref <- !is.na(ra) & !is.na(rb)
+  p$estado[en_ref] <- ifelse(ra[en_ref] == rb[en_ref], "validada", "rechazada")
+  p$fuente_estado[en_ref] <- "correspondencia manual Taller 1"
+  if (file.exists(ruta_revision)) {
+    r <- utils::read.csv(ruta_revision, encoding = "UTF-8", stringsAsFactors = FALSE)
+    r <- r[!is.na(r$mismo_producto), ]
+    k <- match(paste(p$id_anuncio_a, p$id_anuncio_b), paste(r$id_anuncio_a, r$id_anuncio_b))
+    hay <- !is.na(k)
+    p$estado[hay] <- ifelse(r$mismo_producto[k[hay]] == 1, "validada", "rechazada")
+    p$fuente_estado[hay] <- "revision manual Taller 4"
+  }
+  p
+}
+
+# Productos nuevos para la canasta: grupos del emparejamiento con anuncios de
+# los 3 comercios, con TODOS sus pares en estado "validada" y sin anuncios que
+# ya esten en los productos comparables del Taller 2 (para no duplicarlos).
+grupos_para_canasta <- function(emp, docs, n_comercios = 3) {
+  e <- emp[emp$propuesto & !is.na(emp$id_grupo), ]
+  if (nrow(e) == 0) return(data.frame(id_grupo = integer(0), nombre = character(0), id_anuncio = integer(0)))
+  ref <- setNames(docs$ref_id_producto, docs$id_anuncio)
+  com <- setNames(docs$comercio, docs$id_anuncio)
+  filas <- lapply(split(e, e$id_grupo), function(g) {
+    ids <- unique(c(g$id_anuncio_a, g$id_anuncio_b))
+    if (!all(g$estado == "validada") || length(unique(com[as.character(ids)])) < n_comercios ||
+        any(!is.na(ref[as.character(ids)]))) return(NULL)
+    data.frame(id_grupo = g$id_grupo[1], nombre = docs$nombre_original[match(ids[1], docs$id_anuncio)],
+               id_anuncio = ids)
+  })
+  r <- do.call(rbind, filas)
+  if (is.null(r)) data.frame(id_grupo = integer(0), nombre = character(0), id_anuncio = integer(0)) else r
+}
+
+# Equivalentes de un anuncio en los otros comercios (para la app).
+# Los pares rechazados en la revision manual no se muestran como equivalentes.
+equivalentes <- function(id, emparejamientos) {
+  e <- emparejamientos[emparejamientos$estado != "rechazada", ]
+  a <- e[e$id_anuncio_a == id, ]; b <- e[e$id_anuncio_b == id, ]
+  data.frame(id_anuncio = c(a$id_anuncio_b, b$id_anuncio_a),
+             comercio = c(a$comercio_b, b$comercio_a),
+             puntaje = c(a$puntaje, b$puntaje), estado = c(a$estado, b$estado))
+}
+
+# ---- 11. Agrupacion por temas --------------------------------------------
+# LSA (SVD truncada sobre TF-IDF) + K-means sobre los vectores LSA
+# normalizados (equivale a agrupar por coseno). Para que los temas describan
+# el tipo de producto y no la marca, del texto se quitan la marca, las
+# medidas y las palabras de envase. K se elige con la silueta media y la
+# lectura de los terminos de cada grupo; el nombre de cada tema lo pone el
+# analista en revision/nombres_temas.csv (columnas tema, nombre).
+
+K_TEMAS <- 6            # se fija con scripts/f4_temas.R
+DIM_LSA <- 20
+METODO_TEMAS <- "lsa_tfidf+kmeans_v1"
+
+texto_temas <- function(texto_doc, marcas) {
+  t <- normalizar_texto(texto_doc, sinonimos = TRUE, stopwords = TRUE)
+  tk <- tokenizar(t)
+  mk <- tokenizar(.norm_marca(ifelse(is.na(marcas), "", marcas)))
+  envase <- c("frasco", "tubo", "caja", "pote", "botella", "dispensador", "tarro", "envase", "und", "unidad")
+  vapply(seq_along(tk), function(i) {
+    z <- tk[[i]]
+    z <- z[!z %in% mk[[i]] & !z %in% envase & !grepl("[0-9]", z) & nchar(z) > 1]
+    paste(z, collapse = " ")
+  }, character(1))
+}
+
+# Matriz LSA (anuncios x dimensiones), filas con norma 1.
+matriz_lsa <- function(texto, dim = DIM_LSA, min_df = 2, semilla = 4242) {
+  tk <- tokenizar(t_stemming(texto))
+  voc <- .vocabulario(tk, min_df)
+  C <- .dtm(tk, voc)
+  X <- .normalizar_filas_l2(C %*% Matrix::Diagonal(x = .idf_suave(Matrix::colSums(C > 0), nrow(C))))
+  set.seed(semilla)
+  nv <- min(dim, ncol(X) - 1, nrow(X) - 1)
+  X <- methods::as(X, "CsparseMatrix")
+  # SVD truncada con irlba. Si irlba no esta disponible o falla (hay versiones
+  # de irlba incompatibles con versiones recientes de Matrix), se usa svd() de
+  # R base: la matriz es pequena (anuncios x terminos) y el resultado es el mismo.
+  svd_base <- function() {
+    sv <- svd(as.matrix(X), nu = nv, nv = nv); list(u = sv$u, d = sv$d[seq_len(nv)])
+  }
+  s <- if (nv < 0.5 * min(dim(X)) && requireNamespace("irlba", quietly = TRUE)) {
+    tryCatch(irlba::irlba(X, nv = nv), error = function(e) svd_base())
+  } else svd_base()
+  Z <- s$u %*% diag(s$d)
+  nz <- sqrt(rowSums(Z^2)); nz[nz == 0] <- 1
+  list(Z = Z / nz, varianza = s$d^2 / sum(X^2), vocab = voc, terminos = ncol(X))
+}
+
+# Silueta media con distancia coseno (sin paquetes adicionales).
+silueta_media <- function(Z, grupo) {
+  D <- 1 - tcrossprod(Z); D[D < 0] <- 0
+  s <- vapply(seq_len(nrow(Z)), function(i) {
+    propio <- grupo == grupo[i]
+    if (sum(propio) <= 1) return(0)
+    a <- mean(D[i, propio & seq_len(nrow(Z)) != i])
+    b <- min(vapply(setdiff(unique(grupo), grupo[i]), function(g) mean(D[i, grupo == g]), numeric(1)))
+    (b - a) / max(a, b)
+  }, numeric(1))
+  mean(s)
+}
+
+agrupar_temas <- function(Z, k, semilla = 4242) {
+  set.seed(semilla)
+  stats::kmeans(Z, centers = k, nstart = 25, iter.max = 100)$cluster
+}
+
+# Terminos mas caracteristicos de cada tema: proporcion de anuncios del tema
+# que usan la palabra menos la proporcion en todo el corpus.
+terminos_tema <- function(texto, grupo, n = 8) {
+  tk <- lapply(tokenizar(texto), unique)
+  todos <- table(unlist(tk)) / length(tk)
+  do.call(rbind, lapply(sort(unique(grupo)), function(g) {
+    f <- table(unlist(tk[grupo == g])) / sum(grupo == g)
+    lift <- f - todos[names(f)]
+    top <- names(sort(lift, decreasing = TRUE))[seq_len(min(n, length(lift)))]
+    data.frame(tema = g, anuncios = sum(grupo == g), terminos = paste(top, collapse = ", "))
+  }))
+}
+
+leer_nombres_temas <- function(ruta = "revision/nombres_temas.csv") {
+  if (!file.exists(ruta)) return(NULL)
+  utils::read.csv(ruta, encoding = "UTF-8", stringsAsFactors = FALSE)
 }

@@ -545,3 +545,87 @@ ultimo_precio_anuncios <- function(con, ids) {
       WHERE id_anuncio IN (", paste(rep("?", length(ids)), collapse = ", "), ")")
   DBI::dbGetQuery(con, sql, params = as.list(ids))
 }
+
+# Canasta ampliada: productos comparables del Taller 2 (clave "p<id_producto>")
+# y productos validados por el emparejamiento automatico en los 3 comercios
+# (clave "g<id_grupo>"). Devuelve la misma estructura que canasta(), asi que
+# las salidas de la pestana Canasta no cambian.
+#   items:  data.frame(clave, cantidad)
+#   grupos: indice$grupos_canasta (id_grupo, nombre, id_anuncio)
+canasta_ampliada <- function(con, items, ejecucion = NULL, grupos = NULL) {
+  if (!is.data.frame(items) || !all(c("clave", "cantidad") %in% names(items)) || nrow(items) == 0)
+    error_validacion("Elige al menos un producto para la canasta.")
+  if (nrow(items) > 20) error_validacion("La canasta admite máximo 20 productos.")
+  can <- suppressWarnings(as.numeric(items$cantidad))
+  if (anyNA(can) || any(can != round(can)) || any(can < 1 | can > 99))
+    error_validacion("Las cantidades deben ser números enteros entre 1 y 99.")
+  if (anyDuplicated(items$clave)) error_validacion("Un producto no puede repetirse en la canasta.")
+  tipo <- substr(items$clave, 1, 1)
+  num  <- suppressWarnings(as.integer(substring(items$clave, 2)))
+  if (anyNA(num) || !all(tipo %in% c("p", "g"))) error_validacion("Producto no válido.")
+  validos_p <- consultar(con, "SELECT id_producto, nombre FROM productos WHERE en_conjunto = 1")
+  if (!all(num[tipo == "p"] %in% validos_p$id_producto)) error_validacion("Solo se pueden elegir productos comparables.")
+  if (is.null(grupos)) grupos <- data.frame(id_grupo = integer(0), nombre = character(0), id_anuncio = integer(0))
+  if (!all(num[tipo == "g"] %in% grupos$id_grupo)) error_validacion("Producto no válido.")
+  
+  ejecucion <- validar_corrida(ejecucion)
+  if (is.null(ejecucion)) {
+    x <- corridas_completas(con, 1L)
+    if (!length(x)) error_validacion("No hay ninguna ejecución completa para calcular la canasta.")
+    ejecucion <- x
+  }
+  if (consultar(con, "SELECT COUNT(*) AS n FROM ejecuciones WHERE codigo_corrida = ?", list(ejecucion))$n == 0)
+    error_validacion("La ejecución elegida no existe.")
+  
+  obs <- consultar(con,
+                   "SELECT id_comercio, comercio, id_anuncio, id_producto, en_conjunto, precio FROM v_precios
+      WHERE codigo_corrida = ? AND disponibilidad = 'disponible'", list(ejecucion))
+  comercios <- consultar(con, "SELECT id_comercio, nombre AS comercio FROM comercios ORDER BY id_comercio")
+  
+  it <- data.frame(clave = items$clave, cantidad = as.integer(can), stringsAsFactors = FALSE)
+  it$producto <- ifelse(tipo == "p", validos_p$nombre[match(num, validos_p$id_producto)],
+                        paste0(grupos$nombre[match(num, grupos$id_grupo)], " (emparejamiento automático)"))
+  # precio minimo de cada item en cada comercio en la ejecucion elegida
+  precio_item <- function(k) {
+    o <- if (tipo[k] == "p") obs[obs$en_conjunto == 1 & obs$id_producto %in% num[k], ]
+    else obs[obs$id_anuncio %in% grupos$id_anuncio[grupos$id_grupo == num[k]], ]
+    vapply(comercios$id_comercio, function(cm) {
+      x <- o$precio[o$id_comercio == cm]; if (length(x)) min(x) else NA_real_ }, numeric(1))
+  }
+  P <- sapply(seq_len(nrow(it)), precio_item); P <- matrix(P, nrow = nrow(comercios))
+  
+  detalle <- do.call(rbind, lapply(seq_len(nrow(comercios)), function(c_) data.frame(
+    comercio = comercios$comercio[c_], clave = it$clave, producto = it$producto, cantidad = it$cantidad,
+    precio_unitario = P[c_, ], subtotal = P[c_, ] * it$cantidad)))
+  totales <- do.call(rbind, lapply(seq_len(nrow(comercios)), function(c_) {
+    falta <- is.na(P[c_, ])
+    data.frame(comercio = comercios$comercio[c_], productos_pedidos = nrow(it),
+               productos_con_precio = sum(!falta), completa = as.integer(!any(falta)),
+               costo = if (any(falta)) NA_real_ else sum(P[c_, ] * it$cantidad),
+               faltantes = if (any(falta)) paste(it$producto[falta], collapse = "; ") else NA_character_)
+  }))
+  compra_optima <- do.call(rbind, lapply(seq_len(nrow(it)), function(k) {
+    if (all(is.na(P[, k]))) return(NULL)
+    o <- order(P[, k], comercios$comercio)[1]
+    data.frame(clave = it$clave[k], producto = it$producto[k], cantidad = it$cantidad[k],
+               comercio = comercios$comercio[o], precio_unitario = P[o, k], subtotal = P[o, k] * it$cantidad[k])
+  }))
+  if (is.null(compra_optima)) compra_optima <- data.frame(clave = character(0), producto = character(0),
+                                                          cantidad = integer(0), comercio = character(0), precio_unitario = numeric(0), subtotal = numeric(0))
+  
+  completos   <- totales[totales$completa == 1, , drop = FALSE]
+  unico       <- if (nrow(completos)) completos[which.min(completos$costo), ] else NULL
+  optimo_ok   <- nrow(compra_optima) == nrow(it)
+  costo_min   <- if (optimo_ok) sum(compra_optima$subtotal) else NA_real_
+  costo_unico <- if (is.null(unico)) NA_real_ else unico$costo
+  ahorro      <- if (optimo_ok && !is.null(unico)) costo_unico - costo_min else NA_real_
+  
+  list(ejecucion = data.frame(codigo_corrida = ejecucion, fecha = fecha_corrida(con, ejecucion)),
+       detalle = detalle, totales = totales, compra_optima = compra_optima,
+       resumen = data.frame(costo_minimo_combinado = costo_min,
+                            mejor_comercio_unico = if (is.null(unico)) NA_character_ else unico$comercio,
+                            costo_mejor_comercio_unico = costo_unico,
+                            ahorro_cop = ahorro,
+                            ahorro_pct = if (is.na(ahorro)) NA_real_ else round(100 * ahorro / costo_unico, 1)),
+       advertencia = AVISO_CANASTA)
+}
